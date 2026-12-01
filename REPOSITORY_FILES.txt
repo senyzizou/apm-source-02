@@ -51,6 +51,7 @@ preparation/rules/apm_20261027/provenance.json
 scripts/bootstrap.R
 scripts/check_release.R
 scripts/daily_flaschenpost.R
+scripts/descriptive_analysis.R
 scripts/historical_archive.R
 scripts/install_packages.R
 tests/fixtures/synthetic_w12.csv
