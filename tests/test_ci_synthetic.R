@@ -281,9 +281,14 @@ check(fp$fp_portability_check()$status == "passed",
 check(identical(fp$fp_portability_check()$linux_executed,
   identical(unname(Sys.info()["sysname"]), "Linux")),
   "actual host is reported without claiming a Linux result")
-for (path in c(list.files(file.path(root, "R"), "[.]R$", full.names = T),
-    list.files(file.path(root, "scripts"), "[.]R$", full.names = T),
-    list.files(file.path(root, "tests"), "[.]R$", full.names = T))) {
+style_paths = c(list.files(file.path(root, "R"), "[.]R$", full.names = T),
+  list.files(file.path(root, "scripts"), "[.]R$", full.names = T),
+  list.files(file.path(root, "tests"), "[.]R$", full.names = T))
+# Statistical analysis scripts are outside the operational style check.
+analysis_script = file.path(root, "scripts", "descriptive_analysis.R")
+analysis_dir = paste0(file.path(root, "scripts", "analysis"), "/")
+for (path in style_paths[
+    style_paths != analysis_script & !startsWith(style_paths, analysis_dir)]) {
   tokens = getParseData(parse(path, keep.source = T))
   check(all(nchar(readLines(path, warn = F)) <= 80) &&
     !any(tokens$token %in% c("LEFT_ASSIGN", "PIPE", "FUNCTION")) &&

@@ -2,8 +2,16 @@ name: Flaschenpost w36
 
 on:
   push:
+    paths-ignore:
+      - 'README.md'
+      - 'scripts/descriptive_analysis.R'
+      - 'scripts/analysis/**/*.R'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'scripts/descriptive_analysis.R'
+      - 'scripts/analysis/**/*.R'
   workflow_dispatch:
     inputs:
       mode:
