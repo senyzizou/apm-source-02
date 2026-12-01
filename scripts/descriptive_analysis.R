@@ -138,7 +138,7 @@ order_terms = bind_rows(lapply(seq_len(nrow(daily_commits)), \(i) {
   bind_rows(lapply(seq_along(responses), \(j) {
     record = readRDS(responses[j])
     stopifnot(fp_rc_raw_hash(record$body) == capture$raw$sha256[j])
-    order_rows(jsonlite::fromJSON(record$body, simplifyVector = F))
+    order_rows(fromJSON(record$body, simplifyVector = F))
   })) %>%
     distinct() %>%
     mutate(daily_date = format(day$date))
@@ -294,8 +294,9 @@ plot_data = latest_main %>%
   mutate(sample_n = n(), cumulative = cume_dist(price_eur_per_10g)) %>%
   ungroup() %>%
   mutate(category = factor(category, levels = rev(category_levels)))
-colors = setNames(c("#287D7A", "#96513D", "#B07916", "#425D8B", "#795977",
-  "#55734F", "#805F3B"), unname(category_labels))
+colors = setNames(
+  c("#287D7A", "#96513D", "#B07916", "#425D8B", "#795977", 
+    "#55734F", "#805F3B"), unname(category_labels))
 
 plot_boxplot = ggplot(plot_data, aes(price_eur_per_10g, category)) +
   geom_boxplot(data = filter(plot_data, sample_n > 5), aes(fill = category),
@@ -309,7 +310,7 @@ plot_boxplot = ggplot(plot_data, aes(price_eur_per_10g, category)) +
   labs(x = "EUR per 10 g of pure alcohol", y = NULL,
     subtitle = paste(format(last_day), "· Main price sample"),
     caption = "Categories with five or fewer SKUs show individual prices.") +
-  ggthemes::theme_gdocs() +
+  theme_gdocs() +
   theme(legend.position = "none")
 
 plot_ecdf = ggplot(plot_data, aes(price_eur_per_10g, color = category)) +
@@ -317,7 +318,7 @@ plot_ecdf = ggplot(plot_data, aes(price_eur_per_10g, color = category)) +
   geom_point(data = filter(plot_data, sample_n <= 5), aes(y = cumulative)) +
   facet_wrap(vars(category), ncol = 3) +
   scale_x_log10() +
-  scale_y_continuous(labels = scales::label_percent()) +
+  scale_y_continuous(labels = label_percent()) +
   scale_color_manual(values = colors) +
   labs(x = "EUR per 10 g of pure alcohol (log scale)",
     y = "Share of SKUs at or below price",
@@ -328,9 +329,28 @@ plot_ecdf = ggplot(plot_data, aes(price_eur_per_10g, color = category)) +
 if (interactive()) print(plot_boxplot)
 if (interactive()) print(plot_ecdf)
 
-ggsave(file.path(plot_dir, "boxplots.svg"), plot_boxplot, width = 10, height = 6)
+# ggsave(file.path(plot_dir, "boxplots.svg"), plot_boxplot, width = 10, height = 6)
+# ggsave(file.path(plot_dir, "ecdf.svg"), plot_ecdf, width = 12, height = 8)
 
-ggsave(file.path(plot_dir, "ecdf.svg"), plot_ecdf, width = 12, height = 8)
+# combined empirical cumulative distribution functions
+plot_ecdf_combined =
+  ggplot(plot_data, aes(x = price_eur_per_10g, color = category)) +
+  stat_ecdf(pad = T, linewidth = 1) +
+  scale_x_log10(breaks = c(0.25, 0.5, 1, 2, 4, 8)) +
+  scale_y_continuous(
+    breaks = seq(0, 1, 0.2), labels = label_percent()) +
+  scale_color_manual(values = colors, breaks = unname(category_labels)) +
+  labs(
+    x = "EUR per 10 g of pure alcohol (log scale)",
+    y = "Share of SKUs at or below price",
+    color = NULL,
+    subtitle = paste(format(last_day), "· Main price sample")) +
+  theme_gdocs() +
+  theme(legend.position = "bottom") +
+  guides(color = guide_legend(nrow = 2)); plot_ecdf_combined
+
+ggsave(file.path(plot_dir, "ecdf_combined.svg"),
+  plot_ecdf_combined, width = 10, height = 6)
 
 # <=============================================================================
 # <=============================================================================
@@ -372,5 +392,55 @@ write.xlsx(
   file = file.path(output_dir, filename),
   colWidths = "auto",
   firstRow = T,
+  overwrite = T
+)
+
+# <=============================================================================
+# <=============================================================================
+# <=============================================================================
+
+# 8) PRODUCT CLASSIFICATION REVIEW
+# <-----------------------------------------------------------------------------
+
+# Select the latest observation of each SKU
+table_products =
+  product_panel %>%
+  group_by(sku) %>%
+  mutate(
+    first_observed = min(date),
+    last_observed = max(date),
+    observed_days = n_distinct(date)) %>%
+  slice_max(date, n = 1, with_ties = F) %>%
+  ungroup() %>%
+  mutate(
+    observed_on_last_day = last_observed == last_day,
+    proposed_category = NA_character_,
+    review_comment = NA_character_) %>%
+  select(
+    sku, product_name,
+    any_of(c("designation_raw", "retailer_category")), category, category_state,
+    any_of(c("product_type", "refinement_decision", "project_status")),
+    alcohol_content, total_volume_l, price_eur,price_eur_per_10g, available,
+    main_eligible, first_observed, last_observed, observed_days,
+    observed_on_last_day, proposed_category, review_comment) %>%
+  arrange(category != no_category, category, product_name)
+
+# Review product list
+View(table_products)
+
+# Verify that each SKU occurs only once
+stopifnot(
+  !anyDuplicated(table_products$sku),
+  nrow(table_products) == n_distinct(product_panel$sku)
+)
+
+# Export product list
+write.xlsx(
+  table_products,
+  file = file.path(output_dir, paste0("Flaschenpost_Products_", DATE,
+    ".xlsx")),
+  colWidths = "auto",
+  firstRow = T,
+  withFilter = T,
   overwrite = T
 )
