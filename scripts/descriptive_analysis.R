@@ -323,7 +323,7 @@ plot_ecdf = ggplot(plot_data, aes(price_eur_per_10g, color = category)) +
   labs(x = "EUR per 10 g of pure alcohol (log scale)",
     y = "Share of SKUs at or below price",
     subtitle = paste(format(last_day), "· Main price sample")) +
-  ggthemes::theme_gdocs() +
+  theme_gdocs() +
   theme(legend.position = "none")
 
 if (interactive()) print(plot_boxplot)
@@ -349,8 +349,8 @@ plot_ecdf_combined =
   theme(legend.position = "bottom") +
   guides(color = guide_legend(nrow = 2)); plot_ecdf_combined
 
-ggsave(file.path(plot_dir, "ecdf_combined.svg"),
-  plot_ecdf_combined, width = 10, height = 6)
+# ggsave(file.path(plot_dir, "ecdf_combined.svg"),
+#  plot_ecdf_combined, width = 10, height = 6)
 
 # <=============================================================================
 # <=============================================================================
@@ -379,14 +379,14 @@ sheets =
     )
   )
 
-# Filename
+# filename
 filename = paste0(
   "Flaschenpost_",
   format(first_day, "%Y%m%d"), "_",
   format(last_day, "%Y%m%d"), ".xlsx"
 )
 
-# Export tables
+# export tables
 write.xlsx(
   sheets,
   file = file.path(output_dir, filename),
@@ -402,7 +402,7 @@ write.xlsx(
 # 8) PRODUCT CLASSIFICATION REVIEW
 # <-----------------------------------------------------------------------------
 
-# Select the latest observation of each SKU
+# select the latest observation of each SKU
 table_products =
   product_panel %>%
   group_by(sku) %>%
@@ -425,16 +425,16 @@ table_products =
     observed_on_last_day, proposed_category, review_comment) %>%
   arrange(category != no_category, category, product_name)
 
-# Review product list
+# review product list
 View(table_products)
 
-# Verify that each SKU occurs only once
+# verify that each SKU occurs only once
 stopifnot(
   !anyDuplicated(table_products$sku),
   nrow(table_products) == n_distinct(product_panel$sku)
 )
 
-# Export product list
+# export product list
 write.xlsx(
   table_products,
   file = file.path(output_dir, paste0("Flaschenpost_Products_", DATE,
