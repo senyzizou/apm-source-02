@@ -44,6 +44,12 @@ fp = fp_load_preparation(root)
 date = fp_dy_today(auto)
 cat("Berlin date:", date, "\n")
 cat("Configured warehouses:", unlist(auto$warehouse_order), "\n")
+if (!identical(Sys.getenv("FP_REGIONAL_ENABLED"), "true")) {
+  auto$warehouse_order = list(as.integer(mw$reference_warehouse_id))
+  auto$verify_addresses = F
+}
+cat("Cloud warehouses:", unlist(auto$warehouse_order), "\n")
+stopifnot(is.null(only) || only %in% unlist(auto$warehouse_order))
 if (mode == "--plan") {
   cat("Status: offline plan verified\n")
   quit(status = 0L)
@@ -86,8 +92,11 @@ run = \() {
       "| manifest SHA-256:", outcome$manifest_sha256, "\n")
     return("complete")
   }
-  sites = fp_rg_sites(rp_mw_ids(mw))
-  factory = fp_rg_site_factory(sites, cfg, work)
+  factory = NULL
+  if (isTRUE(auto$verify_addresses)) {
+    sites = fp_rg_sites(as.integer(unlist(auto$warehouse_order)))
+    factory = fp_rg_site_factory(sites, cfg, work)
+  }
   result = fp_dy_run_day(root, fp, mw, cfg, auto, store, work, fp_rm_http(),
     address_factory = factory, only = only)
   cat("Status:", result$status, "\n")

@@ -95,6 +95,7 @@ jobs:
         env:
           REQUESTED_MODE: ${{ inputs.mode }}
           DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+          FP_REGIONAL_ENABLED: ${{ vars.FP_REGIONAL_ENABLED }}
         run: |
           case "$REQUESTED_MODE" in
             collect|ukebox_probe|reassess)
@@ -143,6 +144,7 @@ jobs:
           FP_LIVE_ENABLED: ${{ vars.FP_LIVE_ENABLED }}
           FP_VALID_FROM: ${{ vars.FP_VALID_FROM }}
           FP_VALID_UNTIL: ${{ vars.FP_VALID_UNTIL }}
+          FP_REGIONAL_ENABLED: ${{ vars.FP_REGIONAL_ENABLED }}
           FP_REGIONAL_SITES: ${{ secrets.FP_REGIONAL_SITES }}
           FP_RECOVERY_WAREHOUSE: ${{ inputs.warehouse }}
           FP_UKEBOX_WEBDAV_URL: ${{ secrets.FP_UKEBOX_WEBDAV_URL }}

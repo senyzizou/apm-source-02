@@ -23,15 +23,15 @@ date. Original observations and earlier analyses are preserved.
 The regional collection runs daily at 10:15 Europe/Berlin. It confirms each
 configured warehouse in a fresh guest session and maintains at least 10.1
 seconds between retailer requests across all sessions. The address register is
-provided through the restricted `FP_REGIONAL_SITES` Actions secret. Guest
-session identifiers and delivery addresses are excluded from collection
-receipts. The existing price classification and W36 archive history are
-retained.
+provided through the restricted `FP_REGIONAL_SITES` Actions secret. The
+`FP_REGIONAL_ENABLED` Actions variable switches the cloud schedule from W36
+to the regional roster. Collection receipts identify the warehouse. The
+collector uses the existing price classification and W36 archive format.
 
 The daily job validates and publishes each warehouse separately. A same-day
 `collect` dispatch can target a single warehouse with the `warehouse` input
 such as `W29`. Verified captures are restored from the archive and repeat
-dispatches do not collect them again. HTTP access blocks stop the regional run.
+dispatches reuse those captures. HTTP access blocks stop the regional run.
 
 ## Offline tests
 
