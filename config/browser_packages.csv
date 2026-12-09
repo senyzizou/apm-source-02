@@ -1,0 +1,13 @@
+package,version
+Rcpp,1.1.1-1.1
+AsioHeaders,1.30.2-1
+cpp11,0.5.4
+fastmap,1.2.0
+ps,1.9.3
+processx,3.9.0
+zip,2.3.3
+otel,0.2.0
+later,1.4.8
+promises,1.5.0
+websocket,1.4.4
+chromote,0.5.1

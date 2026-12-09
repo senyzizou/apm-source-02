@@ -30,7 +30,8 @@ fp_rc_raw_hash = \(body) {
   digest::digest(charToRaw(enc2utf8(body)), "sha256", serialize = F)
 }
 
-fp_rc_capture = \(transport, attempt, started, http = NULL, clock = Sys.time) {
+fp_rc_capture = \(transport, attempt, started, http = NULL,
+  clock = Sys.time, proof = NULL) {
   state = new.env(parent = emptyenv())
   state$seq = 0L
   state$time = started
@@ -44,12 +45,17 @@ fp_rc_capture = \(transport, attempt, started, http = NULL, clock = Sys.time) {
         stop(errorCondition("Capture ends before collection completed.",
           class = "fp_capture_incomplete"))
       }
+      if (!is.null(proof)) {
+        stopifnot(identical(entry$warehouse_id, proof$warehouse_id),
+          identical(entry$date, proof$date))
+      }
       stopifnot(identical(entry$request, signature),
         identical(entry$sha256, fp_rc_raw_hash(entry$body)))
     } else {
       clock()
-      answer = http(url, query, collector)
-      if (isTRUE(answer$status %in% c(403L, 429L))) {
+      answer = tryCatch(http(url, query, collector),
+        fp_access_blocked = \(err) list(status = err$code))
+      if (isTRUE(answer$status %in% c(401L, 403L, 429L))) {
         fp_rc_put(transport, paste0(attempt, "/access_block.rds"),
           as.integer(answer$status))
         stop(errorCondition("HTTP access blocked.", code = answer$status,
@@ -58,6 +64,7 @@ fp_rc_capture = \(transport, attempt, started, http = NULL, clock = Sys.time) {
       if (!isTRUE(answer$status == 200L)) return(answer)
       entry = list(request = signature, time = clock(),
         body = answer$body, sha256 = fp_rc_raw_hash(answer$body))
+      if (!is.null(proof)) entry = c(entry, proof[c("warehouse_id", "date")])
       fp_rc_put(transport, path, entry)
     }
     state$seq = seq
@@ -120,10 +127,23 @@ fp_rc_verify = \(transport, attempt, capture) {
   stopifnot(nrow(raw) > 0L, identical(raw$seq, seq_len(nrow(raw))),
     all(grepl("^[0-9]{4}_[A-Za-z0-9_]+[.]json$", raw$file)))
   dir = paste0(attempt, "/responses")
+  started = fp_rc_get(transport, paste0(attempt, "/started.rds"))
+  address_required = isTRUE(started$address_required)
+  if (address_required) {
+    proof = fp_rc_get(transport, paste0(attempt, "/warehouse.rds"))
+    stopifnot(!is.null(proof), identical(proof$date, started$date),
+      identical(proof$warehouse_id, started$warehouse_id),
+      inherits(proof$confirmed_at, "POSIXct"),
+      proof$confirmed_at >= started$time)
+  }
   names = fp_rm_children(transport, dir)
   stopifnot(setequal(names, sprintf("%04d.rds", raw$seq)))
   for (i in raw$seq) {
     entry = fp_rc_get(transport, sprintf("%s/%04d.rds", dir, i))
+    if (address_required) {
+      stopifnot(identical(entry$warehouse_id, proof$warehouse_id),
+        identical(entry$date, proof$date), entry$time >= proof$confirmed_at)
+    }
     stopifnot(!is.null(entry), identical(entry$sha256, raw$sha256[i]),
       identical(fp_rc_raw_hash(entry$body), raw$sha256[i]),
       identical(format(entry$time, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),

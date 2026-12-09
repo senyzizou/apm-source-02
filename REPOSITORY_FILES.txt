@@ -15,6 +15,7 @@ R/preparation_api.R
 R/publication_scan.R
 R/recovery.R
 R/regional_price.R
+R/regional_session.R
 R/remote.R
 R/sample.R
 R/snapshot.R
@@ -26,6 +27,7 @@ README.md
 REPOSITORY_FILES.txt
 config/analysis_annotations_20261125.csv
 config/automation.json
+config/browser_packages.csv
 config/multi_warehouse.json
 config/regional_design.json
 preparation/PROVENANCE.json

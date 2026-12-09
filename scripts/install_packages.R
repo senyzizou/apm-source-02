@@ -31,6 +31,9 @@ dir.create(library_dir, recursive = T, showWarnings = F)
 packages = read.csv(
   file.path(root, "preparation", "config", "ubuntu_packages.csv"),
   colClasses = "character")
+browser = read.csv(file.path(root, "config", "browser_packages.csv"),
+  colClasses = "character")
+packages = rbind(packages[c("package", "version")], browser)
 
 # <=============================================================================
 # <=============================================================================
@@ -62,12 +65,13 @@ if (!identical(version_in_job("remotes"), "2.5.0") &&
 for (i in seq_len(nrow(packages))) {
   pkg = packages$package[i]
   installed = version_in_job(pkg)
-  if (installed != packages$version[i]) {
+  expected = as.character(package_version(packages$version[i]))
+  if (installed != expected) {
     remotes::install_version(pkg, version = packages$version[i],
       lib = library_dir, repos = "https://cloud.r-project.org",
       dependencies = F, upgrade = "never", quiet = T)
   }
   stopifnot(identical(as.character(packageVersion(pkg,
-    lib.loc = library_dir)), packages$version[i]))
+    lib.loc = library_dir)), expected))
 }
 cat("Pinned runtime packages installed in isolated CI library.\n")

@@ -22,6 +22,8 @@ source("tests/helpers_remote.R")
 scratch = tempfile("recovery_")
 dir.create(scratch)
 auto = fp_dy_config(root, get = \(key) "")
+auto$warehouse_order = list(36L)
+auto$verify_addresses = F
 auto$enabled = T
 auto$authorization = list(valid_from = "2026-11-25",
   valid_until = "2026-12-10")
@@ -61,16 +63,16 @@ fake$block = F
 # 1) SYNTHETIC OBSERVATIONS AND TRANSPORT FAILURE
 # <-----------------------------------------------------------------------------
 
-put_day = \(store, date, run_id, reassessment = NULL) {
+put_day = \(store, date, run_id, reassessment = NULL, wid = 36L) {
   data = read.csv("tests/fixtures/synthetic_w36.csv",
     colClasses = "character")
   data$retailer = "flaschenpost"
-  data$warehouse_id = "36"
+  data$warehouse_id = as.character(wid)
   data$daily_date = date
   data$run_id = run_id
   data$observed_at = paste0(date, "T09:15:00Z")
   data$product_key = data$sku
-  data$observation_key = paste("flaschenpost", "w36", data$sku, date, sep = "|")
+  data$observation_key = rp_mw_obs_key("flaschenpost", wid, data$sku, date)
   data$listing_state = "listed"
   required = union(fp_vs_observation_columns(), fp_vs_tracked_columns())
   data[setdiff(required, names(data))] = NA_character_
@@ -78,10 +80,10 @@ put_day = \(store, date, run_id, reassessment = NULL) {
   receipt = tempfile(fileext = ".json")
   on.exit(unlink(c(shard, receipt)), add = T)
   fp_vs_write_gz(data, shard)
-  fp_vs_write_json(list(date = date, warehouse_id = 36L, run_id = run_id,
+  fp_vs_write_json(list(date = date, warehouse_id = wid, run_id = run_id,
     n_products = nrow(data), observations = list(sha256 = fp_vs_hash(shard),
       path = "observations.csv.gz"), reassessment = reassessment), receipt)
-  fp_vs_ingest(store, shard, receipt, 36L)
+  fp_vs_ingest(store, shard, receipt, wid)
 }
 
 seed = file.path(scratch, "baseline")
@@ -115,7 +117,7 @@ capture_run = \(root, fp, release, cfg, wid, date, store, out,
     raw_dir = raw, sleep = sleep, clock = clock)
   fp$fp_http_json(ctx, "synthetic_1")
   fp$fp_http_json(ctx, "synthetic_2")
-  list(status = put_day(store, date, run_id, reassessment),
+  list(status = put_day(store, date, run_id, reassessment, wid),
     raw_dir = raw, calls = do.call(rbind, ctx$state$calls))
 }
 
@@ -311,5 +313,95 @@ proof = jsonlite::read_json(file.path(retry_dir, fp_rm_base, "commits",
 stopifnot(identical(proof$capture_revision, capture_revision),
   identical(proof$assessment_revision, assessment_revision),
   identical(proof$previous_status, "blocked_coverage"))
-unlink(scratch, recursive = T)
 cat("Daily recovery, raw integrity, WebDAV, and ABV checks passed.\n")
+
+# <=============================================================================
+# <=============================================================================
+# <=============================================================================
+
+# 5) ISOLATED REGIONAL CAPTURE AND TARGETED RECOVERY
+# <-----------------------------------------------------------------------------
+
+regional_ids = c(36L, 28L, 29L)
+regional_auto = auto
+regional_auto$warehouse_order = as.list(regional_ids)
+regional_auto$allowed_category_sets = c("reviewed_w36", "baseline_reviewed")
+regional_auto$verify_addresses = T
+regional_dav = mock_remote(file.path(scratch, "regional"))
+fp_rm_publish_store(regional_dav, seed)
+fp_rm_archive_raw(regional_dav, prior_raw, "2026-11-24", 36L, "baseline")
+guest = new.env()
+guest$failed = 28L
+guest$opened = integer()
+guest$closed = integer()
+guest$stamps = numeric()
+guest$elapsed = 0
+test_browser = \(pace, work) {
+  state = new.env()
+  state$wid = NA_integer_
+  request = \(path, cart_id = NULL, payload = NULL) pace({
+    guest$stamps = c(guest$stamps, guest$elapsed)
+    if (startsWith(path, fp_rg_area)) return(list(status = 200L, body = "true"))
+    if (!is.null(payload)) {
+      address = payload$actions[[1]]$address
+      state$wid = as.integer(address$streetNumber)
+      guest$opened = c(guest$opened, state$wid)
+      id = if (state$wid == guest$failed) 999L else state$wid
+      data = list(id = paste0("guest-", state$wid), lineItems = list(),
+        shippingAddress = address,
+        custom = list(fields = list(RecentlyUsedWarehouseId = id)))
+      return(list(status = 200L,
+        body = as.character(jsonlite::toJSON(data, auto_unbox = T))))
+    }
+    stopifnot(identical(cart_id, paste0("guest-", state$wid)))
+    list(status = 200L, body = "{}")
+  })
+  list(request = request, close = \() {
+    guest$closed = c(guest$closed, state$wid)
+  })
+}
+regional_sites = data.frame(warehouse_id = regional_ids, street = "Testplatz",
+  house_number = as.character(regional_ids), postal_code = "11111",
+  city = "Test", latitude = 52, longitude = 13)
+regional_capture = \(root, fp, release, cfg, wid, date, store, out,
+  transport, clock, sleep, run_id) {
+  collector = modifyList(fp$collector, list(warehouse_id = wid))
+  budget = fp$fp_budget(fp$runner, 1L, 100, sleep = \(seconds) NULL)
+  raw = file.path(out, "raw")
+  ctx = fp$fp_ctx(collector, fp$runner, budget, transport = transport,
+    raw_dir = raw, sleep = sleep, clock = clock)
+  fp$fp_http_json(ctx, paste0("category/warehouse/", wid))
+  list(status = put_day(store, date, run_id, wid = wid), raw_dir = raw,
+    calls = do.call(rbind, ctx$state$calls))
+}
+regional_run = \(only = NULL) {
+  local = tempfile("regional_", tmpdir = scratch)
+  dir.create(local)
+  on.exit(unlink(local, recursive = T))
+  factory = fp_rg_site_factory(regional_sites, cfg, local, test_browser,
+    clock = \() guest$elapsed, sleep = \(seconds) {
+      guest$elapsed = guest$elapsed + seconds + 1e-6
+    })
+  fp_dy_run_day(scratch, fp, mw, cfg, regional_auto,
+    file.path(local, "store"), local, regional_dav, now = now,
+    clock = \() now, capture_run = regional_capture, address_factory = factory,
+    only = only)
+}
+first = regional_run()
+stopifnot(first$status == "incomplete",
+  identical(guest$opened, regional_ids), identical(guest$closed, regional_ids),
+  identical(fp_rm_remote_units(regional_dav)$id, c("c0001", "c0002", "c0003")),
+  all(diff(guest$stamps) >= 10.1))
+guest$failed = -1L
+stopifnot(regional_run(28L)$status == "complete",
+  identical(guest$opened, c(regional_ids, 28L)),
+  regional_run()$status == "complete",
+  identical(guest$opened, c(regional_ids, 28L)))
+regional_final = file.path(scratch, "regional_final")
+fp_rm_restore(regional_dav, regional_final)
+history = fp_vs_history(regional_final)
+stopifnot(identical(vapply(history, \(record) {
+  as.integer(record$warehouse_id)
+}, 1L), c(c0001 = 36L, c0002 = 36L, c0003 = 29L, c0004 = 28L)))
+cat("Regional pacing, isolation, failed address and targeted retry passed.\n")
+unlink(scratch, recursive = T)
