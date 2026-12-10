@@ -67,9 +67,9 @@ fp_rg_assert_browser = \() {
   invisible(chrome)
 }
 
-fp_rg_fail = \() {
+fp_rg_fail = \(stage, status = NA_integer_) {
   stop(errorCondition("Warehouse address verification failed.",
-    class = "fp_address_unconfirmed"))
+    stage = stage, http_status = status, class = "fp_address_unconfirmed"))
 }
 
 fp_rg_browser = \(pace, work) {
@@ -81,16 +81,17 @@ fp_rg_browser = \(pace, work) {
     "--disable-extensions", "--disable-sync",
     "--use-mock-keychain", "--password-store=basic",
     paste0("--user-data-dir=", profile))
+  chrome = NULL
   browser = NULL
-  page = NULL
   close = \() {
-    if (!is.null(page)) tryCatch(page$close(), error = \(err) NULL)
+    on.exit(unlink(profile, recursive = T))
+    if (!is.null(chrome)) chrome$close(wait = 2L)
     if (!is.null(browser)) tryCatch(browser$close(), error = \(err) NULL)
-    unlink(profile, recursive = T)
   }
   ready = F
   on.exit(if (!ready) close())
-  browser = chromote::Chromote$new(browser = chromote::Chrome$new(args = args))
+  chrome = chromote::Chrome$new(args = args)
+  browser = chromote::Chromote$new(browser = chrome)
   page = chromote::ChromoteSession$new(parent = browser)
   state = new.env(parent = emptyenv())
   state$queue = list()
@@ -100,7 +101,7 @@ fp_rg_browser = \(pace, work) {
   state$count = 0L
   state$expected = NULL
   state$blocked = NULL
-  state$bad_response = F
+  state$failure = NULL
   state$seen = proc.time()[["elapsed"]]
   elapsed = \() proc.time()[["elapsed"]]
   page$Network$enable()
@@ -134,7 +135,7 @@ fp_rg_browser = \(pace, work) {
     res = event$response
     if (res$status %in% c(401L, 403L, 429L)) state$blocked = res$status
     if (isTRUE(res$fromDiskCache) || isTRUE(res$fromServiceWorker)) {
-      state$bad_response = T
+      state$failure = "browser_cached_response"
     }
     if (state$boot && identical(res$url, paste0(fp_rg_origin, fp_rg_cart)) &&
         res$status %in% c(200L, 204L)) state$cart_ready = T
@@ -149,7 +150,7 @@ fp_rg_browser = \(pace, work) {
   })
   page$Network$requestWillBeSent(\(event) {
     if (identical(event$requestId, state$active) &&
-        !is.null(event$redirectResponse)) state$bad_response = T
+        !is.null(event$redirectResponse)) state$failure = "browser_redirect"
     invisible(NULL)
   })
   finished = \(event) {
@@ -163,7 +164,7 @@ fp_rg_browser = \(pace, work) {
       stop(errorCondition("HTTP access blocked.", code = state$blocked,
         class = "fp_access_blocked"))
     }
-    if (isTRUE(state$bad_response)) fp_rg_fail()
+    if (!is.null(state$failure)) fp_rg_fail(state$failure)
   }
   tick = \() {
     later::run_now(.07)
@@ -175,7 +176,7 @@ fp_rg_browser = \(pace, work) {
       released = pace(page$Fetch$continueRequest(requestId = next_request$fetch,
         wait_ = F))
       promises::then(released, onRejected = \(err) {
-        state$bad_response = T
+        state$failure = "browser_dispatch"
         invisible(NULL)
       })
     }
@@ -189,7 +190,7 @@ fp_rg_browser = \(pace, work) {
   while (!(state$cart_ready && idle() && elapsed() - state$seen > 1) &&
       elapsed() < startup_deadline) tick()
   check()
-  if (!state$cart_ready || !idle()) fp_rg_fail()
+  if (!state$cart_ready || !idle()) fp_rg_fail("browser_startup")
   state$boot = F
   ready = T
 
@@ -221,7 +222,7 @@ fp_rg_browser = \(pace, work) {
     deadline = elapsed() + 70
     while ((!output$done || !idle()) && elapsed() < deadline) tick()
     check()
-    if (!idle()) fp_rg_fail()
+    if (!idle()) fp_rg_fail("browser_request_timeout")
     if (is.null(output$answer)) return(list(status = NA_integer_, body = ""))
     output$answer
   }
@@ -232,16 +233,19 @@ fp_rg_open = \(site, pace, work, register, browser = fp_rg_browser) {
   guest = browser(pace, work)
   ready = F
   on.exit(if (!ready) guest$close())
-  decode = \(answer) {
-    if (!isTRUE(answer$status == 200L)) return(NULL)
+  decode = \(answer, step) {
+    status = as.integer(answer$status)
+    if (!isTRUE(status == 200L)) fp_rg_fail(paste0(step, "_http"), status)
     tryCatch(jsonlite::fromJSON(answer$body, simplifyVector = F),
-      error = \(err) NULL)
+      error = \(err) fp_rg_fail(paste0(step, "_payload"), status))
   }
   coords = paste(format(site$latitude, digits = 15, decimal.mark = "."),
     format(site$longitude, digits = 15, decimal.mark = "."), sep = ", ")
   area = paste0(fp_rg_area, site$postal_code, "/",
     utils::URLencode(coords, reserved = T))
-  if (!identical(decode(guest$request(area)), T)) fp_rg_fail()
+  delivery = decode(guest$request(area), "delivery")
+  if (identical(delivery, F)) fp_rg_fail("delivery_unavailable", 200L)
+  if (!identical(delivery, T)) fp_rg_fail("delivery_payload", 200L)
   address = list(country = "DE", postalCode = site$postal_code,
     city = site$city, streetName = site$street,
     streetNumber = site$house_number)
@@ -249,7 +253,8 @@ fp_rg_open = \(site, pace, work, register, browser = fp_rg_browser) {
     list(action = "setShippingAddress", address = address),
     list(action = "setShippingAddressCustomField",
       name = "GeoCoordinates", value = coords)))
-  checked = decode(guest$request(fp_rg_cart, payload = payload))
+  checked = decode(guest$request(fp_rg_cart, payload = payload), "cart")
+  if (!is.list(checked)) fp_rg_fail("cart_payload", 200L)
   actual = checked$custom$fields$RecentlyUsedWarehouseId
   id = checked$id
   valid_id = is.character(id) && length(id) == 1L && nzchar(id)
@@ -257,8 +262,11 @@ fp_rg_open = \(site, pace, work, register, browser = fp_rg_browser) {
     identical(checked$shippingAddress[[key]], address[[key]])
   }, logical(1)))
   wid = as.character(site$warehouse_id)
-  if (!isTRUE(valid_id) || !address_ok || length(checked$lineItems) ||
-      !identical(as.character(actual), wid) || !register(id)) fp_rg_fail()
+  if (!address_ok) fp_rg_fail("address_echo", 200L)
+  if (!identical(as.character(actual), wid)) fp_rg_fail("warehouse_id", 200L)
+  if (!isTRUE(valid_id) || length(checked$lineItems) || !register(id)) {
+    fp_rg_fail("guest_session", 200L)
+  }
   ready = T
   request = \(url, query, collector) {
     base = paste0(fp_rg_origin, "/php-product-api/v1/")

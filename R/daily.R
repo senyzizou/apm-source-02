@@ -154,10 +154,13 @@ fp_dy_attempt = \(root, fp, release, cfg, store, work, transport,
         fp_rc_put(transport, paste0(attempt, "/access_block.rds"),
           as.integer(err$code))
         stop(err)
-      }, fp_address_unconfirmed = \(err) NULL)
-    if (is.null(bound)) {
+      }, fp_address_unconfirmed = identity)
+    if (inherits(bound, "fp_address_unconfirmed")) {
       fp_dy_report_codes("address_unconfirmed")
-      fp_rc_put(transport, rejected, list(checks = "address_unconfirmed"))
+      cat("Warehouse", wid, "address stage:", bound$stage,
+        "| HTTP:", bound$http_status, "\n")
+      fp_rc_put(transport, rejected, list(checks = "address_unconfirmed",
+        stage = bound$stage, http_status = bound$http_status))
       return(NULL)
     }
     proof = list(warehouse_id = as.integer(wid), date = date,

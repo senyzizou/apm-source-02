@@ -152,7 +152,7 @@ jobs:
           FP_UKEBOX_APP_PASSWORD: ${{ secrets.FP_UKEBOX_APP_PASSWORD }}
         run: |
           if [ -n "$FP_RECOVERY_WAREHOUSE" ]; then
-            Rscript --vanilla scripts/daily_flaschenpost.R --run +              "$FP_RECOVERY_WAREHOUSE"
+            Rscript --vanilla scripts/daily_flaschenpost.R --run "$FP_RECOVERY_WAREHOUSE"
           else
             Rscript --vanilla scripts/daily_flaschenpost.R --run
           fi
