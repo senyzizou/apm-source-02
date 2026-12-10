@@ -23,6 +23,9 @@ on:
           - collect
           - reassess
         default: offline
+      warehouse:
+        description: Optional warehouse for targeted same-day recovery (e.g. W29)
+        type: string
       reassess_date:
         description: Archived Berlin date (YYYY-MM-DD)
         type: string
@@ -51,7 +54,7 @@ concurrency:
 jobs:
   w36:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 345
     env:
       TZ: Europe/Berlin
       LANG: C.UTF-8
@@ -73,7 +76,7 @@ jobs:
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ${{ runner.temp }}/flaschenpost-r
-          key: ubuntu-24.04-${{ runner.arch }}-r-4.6.0-${{ hashFiles('preparation/config/ubuntu_packages.csv', 'scripts/install_packages.R') }}
+          key: ubuntu-24.04-${{ runner.arch }}-r-4.6.0-${{ hashFiles('preparation/config/ubuntu_packages.csv', 'config/browser_packages.csv', 'scripts/install_packages.R') }}
       - name: Install pinned R packages
         env:
           FP_ISOLATED_R_LIBRARY: ${{ runner.temp }}/flaschenpost-r
@@ -92,6 +95,7 @@ jobs:
         env:
           REQUESTED_MODE: ${{ inputs.mode }}
           DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+          FP_REGIONAL_ENABLED: ${{ vars.FP_REGIONAL_ENABLED }}
         run: |
           case "$REQUESTED_MODE" in
             collect|ukebox_probe|reassess)
@@ -102,6 +106,9 @@ jobs:
               ;;
           esac
           Rscript --vanilla scripts/daily_flaschenpost.R --plan
+      - name: Verify the regional browser runtime
+        run: |
+          Rscript --vanilla -e 'source("R/regional_session.R"); fp_rg_assert_browser()'
       - name: Probe UKEbox WebDAV
         if: >-
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
@@ -128,7 +135,7 @@ jobs:
         run: |
           Rscript --vanilla scripts/daily_flaschenpost.R --reassess \
             "$REASSESS_DATE" "$REASSESS_ATTEMPT" "$CAPTURE_REVISION" "$EXPECTED_SKUS"
-      - name: Collect or recover w36
+      - name: Collect or recover regional warehouses
         if: >-
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
           (github.event_name == 'schedule' ||
@@ -137,10 +144,18 @@ jobs:
           FP_LIVE_ENABLED: ${{ vars.FP_LIVE_ENABLED }}
           FP_VALID_FROM: ${{ vars.FP_VALID_FROM }}
           FP_VALID_UNTIL: ${{ vars.FP_VALID_UNTIL }}
+          FP_REGIONAL_ENABLED: ${{ vars.FP_REGIONAL_ENABLED }}
+          FP_REGIONAL_SITES: ${{ secrets.FP_REGIONAL_SITES }}
+          FP_RECOVERY_WAREHOUSE: ${{ inputs.warehouse }}
           FP_UKEBOX_WEBDAV_URL: ${{ secrets.FP_UKEBOX_WEBDAV_URL }}
           FP_UKEBOX_USERNAME: ${{ secrets.FP_UKEBOX_USERNAME }}
           FP_UKEBOX_APP_PASSWORD: ${{ secrets.FP_UKEBOX_APP_PASSWORD }}
-        run: Rscript --vanilla scripts/daily_flaschenpost.R --run
+        run: |
+          if [ -n "$FP_RECOVERY_WAREHOUSE" ]; then
+            Rscript --vanilla scripts/daily_flaschenpost.R --run +              "$FP_RECOVERY_WAREHOUSE"
+          else
+            Rscript --vanilla scripts/daily_flaschenpost.R --run
+          fi
       - name: Report outcome
         if: always()
         env:

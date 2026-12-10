@@ -79,7 +79,7 @@ fp_lr_manifest_attempts = \(manifest_dir, date, wid) {
 
 fp_lr_preflight = \(root, mw, cfg, wid, date, store, out_dir,
   manifest_dir, runner_interval = 10L,
-  verification_log = rp_vf_path(root)) {
+  verification_log = rp_vf_path(root), confirm_address = F) {
   wid = as.integer(wid)
   ids = rp_mw_ids(mw)
   w = if (wid %in% ids) mw$warehouses[[which(ids == wid)]] else NULL
@@ -103,7 +103,8 @@ fp_lr_preflight = \(root, mw, cfg, wid, date, store, out_dir,
     fp_cv_check("warehouse_configured", !is.null(w), wid),
     fp_cv_check("observation_unit", isTRUE(w$observation_unit)),
     fp_cv_check("two_independent_sessions",
-      !is.null(row) && row$sessions_ok,
+      !is.null(row) && (row$sessions_ok ||
+        (confirm_address && w$independent_sessions >= 1L)),
       paste0(w$independent_sessions, " of ",
         mw$min_independent_sessions_for_production)),
     fp_cv_check("session_count_backed_by_evidence",
@@ -225,7 +226,9 @@ fp_lr_run_warehouse = \(root, fp, mw, cfg, wid, date, store,
   )
   runner = modifyList(fp$runner, list(
     live_authorized = isTRUE(cfg$live_authorized),
-    terms_cleared = isTRUE(cfg$terms_cleared)
+    terms_cleared = isTRUE(cfg$terms_cleared),
+    min_interval_seconds = max(fp$runner$min_interval_seconds,
+      cfg$min_request_interval_seconds)
   ))
   caps = mw$release
   if (is.null(run_id)) {
@@ -287,7 +290,8 @@ fp_lr_run_day = \(root, fp, mw, cfg, wid, date, store, out_base,
   manifest_dir, collect_fn = NULL, dry_run = F) {
   pre = fp_lr_preflight(
     root, mw, cfg, wid, date, store, out_base, manifest_dir,
-    runner_interval = as.integer(fp$runner$min_interval_seconds)
+    runner_interval = max(fp$runner$min_interval_seconds,
+      cfg$min_request_interval_seconds)
   )
   if (!pre$ok) {
     return(list(status = "preflight_failed", preflight = pre))

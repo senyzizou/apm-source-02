@@ -10,12 +10,93 @@
       "label": "Berlin-Kreuzberg",
       "independent_sessions": 2,
       "category_set": "reviewed_w36",
-      "observation_unit": true
+      "observation_unit": true,
+      "first_baseline_approved": false
+    },
+    {
+      "warehouse_id": 28,
+      "label": "Hamburg",
+      "independent_sessions": 1,
+      "category_set": "baseline_reviewed",
+      "observation_unit": true,
+      "first_baseline_approved": true
+    },
+    {
+      "warehouse_id": 45,
+      "label": "Braunschweig",
+      "independent_sessions": 1,
+      "category_set": "baseline_reviewed",
+      "observation_unit": true,
+      "first_baseline_approved": true
+    },
+    {
+      "warehouse_id": 15,
+      "label": "Leipzig",
+      "independent_sessions": 1,
+      "category_set": "baseline_reviewed",
+      "observation_unit": true,
+      "first_baseline_approved": true
+    },
+    {
+      "warehouse_id": 29,
+      "label": "Dresden Hbf",
+      "independent_sessions": 1,
+      "category_set": "baseline_reviewed",
+      "observation_unit": true,
+      "first_baseline_approved": true
+    },
+    {
+      "warehouse_id": 11,
+      "label": "Köln",
+      "independent_sessions": 1,
+      "category_set": "baseline_reviewed",
+      "observation_unit": true,
+      "first_baseline_approved": true
+    },
+    {
+      "warehouse_id": 12,
+      "label": "Essen",
+      "independent_sessions": 1,
+      "category_set": "baseline_reviewed",
+      "observation_unit": true,
+      "first_baseline_approved": true
+    },
+    {
+      "warehouse_id": 44,
+      "label": "Bonn",
+      "independent_sessions": 1,
+      "category_set": "baseline_reviewed",
+      "observation_unit": true,
+      "first_baseline_approved": true
+    },
+    {
+      "warehouse_id": 3,
+      "label": "Heidelberg",
+      "independent_sessions": 1,
+      "category_set": "baseline_reviewed",
+      "observation_unit": true,
+      "first_baseline_approved": true
+    },
+    {
+      "warehouse_id": 33,
+      "label": "Mainz",
+      "independent_sessions": 1,
+      "category_set": "baseline_reviewed",
+      "observation_unit": true,
+      "first_baseline_approved": true
+    },
+    {
+      "warehouse_id": 46,
+      "label": "München",
+      "independent_sessions": 1,
+      "category_set": "baseline_reviewed",
+      "observation_unit": true,
+      "first_baseline_approved": true
     }
   ],
   "release": {
     "max_navigations_per_warehouse": 250,
-    "max_seconds_per_warehouse": 1800,
+    "max_seconds_per_warehouse": 3000,
     "released_warehouses": []
   },
   "privacy": {

@@ -1,0 +1,291 @@
+# <=============================================================================
+# <=============================================================================
+# <=============================================================================
+
+# PROJECT TITLE:  ALCOHOL PRICE MONITORING
+# CODE AUTHOR:    SENADIN
+# DATE STARTED:   261209
+
+# <=============================================================================
+# <=============================================================================
+# <=============================================================================
+
+# 1) PRIVATE SITE REGISTRY AND SHARED REQUEST PACING
+# <-----------------------------------------------------------------------------
+
+fp_rg_sites = \(ids, source = Sys.getenv("FP_REGIONAL_SITES")) {
+  if (!nzchar(source)) stop("Regional address registry is unavailable.")
+  sites = jsonlite::fromJSON(source)
+  required = c("warehouse_id", "street", "house_number", "postal_code",
+    "city", "latitude", "longitude")
+  stopifnot(is.data.frame(sites), all(required %in% names(sites)),
+    is.numeric(sites$warehouse_id), !anyDuplicated(sites$warehouse_id),
+    setequal(sites$warehouse_id, ids))
+  fields = sites[c("street", "house_number", "city", "postal_code")]
+  stopifnot(all(vapply(fields, \(field) {
+    is.character(field) && !anyNA(field) && all(nzchar(trimws(field)))
+  }, logical(1))), all(grepl("^[0-9]{5}$", sites$postal_code)),
+    is.numeric(sites$latitude), all(abs(sites$latitude) <= 90),
+    is.numeric(sites$longitude), all(abs(sites$longitude) <= 180))
+  sites[match(ids, sites$warehouse_id), required]
+}
+
+fp_rg_pacer = \(interval, clock = \() proc.time()[["elapsed"]],
+  sleep = Sys.sleep) {
+  stopifnot(is.finite(interval), interval >= 10.1)
+  state = new.env(parent = emptyenv())
+  state$last = clock()
+  \(request) {
+    gap = state$last + interval - clock()
+    while (gap > 0) {
+      sleep(gap)
+      gap = state$last + interval - clock()
+    }
+    on.exit({ state$last = clock() })
+    force(request)
+  }
+}
+
+# <=============================================================================
+# <=============================================================================
+# <=============================================================================
+
+# 2) FRESH GUEST CART AND ADDRESS CONFIRMATION
+# <-----------------------------------------------------------------------------
+
+# Browser request filtering and the guest flow follow the site's address
+# validator, originally started on 07.12.2026.
+fp_rg_origin = "https://www.flaschenpost.de"
+fp_rg_cart = "/webshop-cart-api/api/v3/cart"
+fp_rg_area = "/webshop-checkout-api/api/v1/address/isInDeliveryArea/"
+
+fp_rg_assert_browser = \() {
+  packages = c("chromote", "later", "promises")
+  stopifnot(all(vapply(packages, requireNamespace, logical(1), quietly = T)))
+  chrome = chromote::find_chrome()
+  stopifnot(length(chrome) == 1L, file.access(chrome, 1L) == 0L)
+  invisible(chrome)
+}
+
+fp_rg_fail = \() {
+  stop(errorCondition("Warehouse address verification failed.",
+    class = "fp_address_unconfirmed"))
+}
+
+fp_rg_browser = \(pace, work) {
+  fp_rg_assert_browser()
+  profile = tempfile("guest_", tmpdir = work)
+  stopifnot(dir.create(profile, mode = "0700"))
+  args = c(chromote::default_chrome_args(), "--no-first-run",
+    "--disable-background-networking", "--disable-component-update",
+    "--disable-extensions", "--disable-sync",
+    "--use-mock-keychain", "--password-store=basic",
+    paste0("--user-data-dir=", profile))
+  browser = NULL
+  page = NULL
+  close = \() {
+    if (!is.null(page)) tryCatch(page$close(), error = \(err) NULL)
+    if (!is.null(browser)) tryCatch(browser$close(), error = \(err) NULL)
+    unlink(profile, recursive = T)
+  }
+  ready = F
+  on.exit(if (!ready) close())
+  browser = chromote::Chromote$new(browser = chromote::Chrome$new(args = args))
+  page = chromote::ChromoteSession$new(parent = browser)
+  state = new.env(parent = emptyenv())
+  state$queue = list()
+  state$active = NULL
+  state$cart_ready = F
+  state$boot = T
+  state$count = 0L
+  state$expected = NULL
+  state$blocked = NULL
+  state$bad_response = F
+  state$seen = proc.time()[["elapsed"]]
+  elapsed = \() proc.time()[["elapsed"]]
+  page$Network$enable()
+  page$Network$setCacheDisabled(cacheDisabled = T)
+  page$Fetch$enable(patterns = list(list(urlPattern = "*",
+    requestStage = "Request")))
+  page$Fetch$requestPaused(\(event) {
+    req = event$request
+    path = substring(req$url, nchar(fp_rg_origin) + 1L)
+    target = !is.null(state$expected) &&
+      identical(req$url, state$expected$url) &&
+      identical(req$method, state$expected$method)
+    boot = state$boot && identical(req$method, "GET") && (path %in%
+      c("/", fp_rg_cart) || grepl("^/hashed/[^/]+[.]js$", path))
+    state$seen = elapsed()
+    if (startsWith(req$url, paste0(fp_rg_origin, "/")) &&
+        (target || (boot && state$count < 8L)) &&
+        !is.null(event$networkId) && is.null(state$blocked)) {
+      state$count = state$count + as.integer(boot)
+      state$queue[[length(state$queue) + 1L]] = list(
+        fetch = event$requestId, network = event$networkId)
+    } else {
+      denied = page$Fetch$failRequest(requestId = event$requestId,
+        errorReason = "BlockedByClient", wait_ = F)
+      promises::then(denied, onRejected = \(err) NULL)
+    }
+    invisible(NULL)
+  })
+  page$Network$responseReceived(\(event) {
+    if (!identical(event$requestId, state$active)) return(invisible(NULL))
+    res = event$response
+    if (res$status %in% c(401L, 403L, 429L)) state$blocked = res$status
+    if (isTRUE(res$fromDiskCache) || isTRUE(res$fromServiceWorker)) {
+      state$bad_response = T
+    }
+    if (state$boot && identical(res$url, paste0(fp_rg_origin, fp_rg_cart)) &&
+        res$status %in% c(200L, 204L)) state$cart_ready = T
+    invisible(NULL)
+  })
+  page$Network$responseReceivedExtraInfo(\(event) {
+    if (identical(event$requestId, state$active) &&
+        event$statusCode %in% c(401L, 403L, 429L)) {
+      state$blocked = event$statusCode
+    }
+    invisible(NULL)
+  })
+  page$Network$requestWillBeSent(\(event) {
+    if (identical(event$requestId, state$active) &&
+        !is.null(event$redirectResponse)) state$bad_response = T
+    invisible(NULL)
+  })
+  finished = \(event) {
+    if (identical(event$requestId, state$active)) state$active = NULL
+    invisible(NULL)
+  }
+  page$Network$loadingFinished(finished)
+  page$Network$loadingFailed(finished)
+  check = \() {
+    if (!is.null(state$blocked)) {
+      stop(errorCondition("HTTP access blocked.", code = state$blocked,
+        class = "fp_access_blocked"))
+    }
+    if (isTRUE(state$bad_response)) fp_rg_fail()
+  }
+  tick = \() {
+    later::run_now(.07)
+    check()
+    if (is.null(state$active) && length(state$queue)) {
+      next_request = state$queue[[1L]]
+      state$queue = state$queue[-1L]
+      state$active = next_request$network
+      released = pace(page$Fetch$continueRequest(requestId = next_request$fetch,
+        wait_ = F))
+      promises::then(released, onRejected = \(err) {
+        state$bad_response = T
+        invisible(NULL)
+      })
+    }
+    invisible(NULL)
+  }
+  navigation = page$Page$navigate(url = paste0(fp_rg_origin, "/"),
+    wait_ = F, timeout_ = 135)
+  promises::then(navigation, onRejected = \(err) NULL)
+  idle = \() is.null(state$active) && !length(state$queue)
+  startup_deadline = elapsed() + 135
+  while (!(state$cart_ready && idle() && elapsed() - state$seen > 1) &&
+      elapsed() < startup_deadline) tick()
+  check()
+  if (!state$cart_ready || !idle()) fp_rg_fail()
+  state$boot = F
+  ready = T
+
+  request = \(path, cart_id = NULL, payload = NULL) {
+    stopifnot(startsWith(path, "/"), !startsWith(path, "//"))
+    method = if (is.null(payload)) "GET" else "POST"
+    state$expected = list(url = paste0(fp_rg_origin, path), method = method)
+    on.exit({ state$expected = NULL })
+    headers = list(Accept = "application/json",
+      "Content-Type" = "application/json")
+    if (!is.null(cart_id)) headers[["cart-id"]] = cart_id
+    options = list(method = method, headers = headers, redirect = "error")
+    if (!is.null(payload)) {
+      options$body = jsonlite::toJSON(payload, auto_unbox = T)
+    }
+    json = \(object) jsonlite::toJSON(object, auto_unbox = T)
+    expression = paste0("(async () => { const r = await fetch(",
+      json(path), ",", json(options),
+      "); return {status:r.status, body:await r.text()}; })()")
+    output = new.env(parent = emptyenv())
+    output$done = F
+    output$answer = NULL
+    fetch = page$Runtime$evaluate(expression = expression, awaitPromise = T,
+      returnByValue = T, wait_ = F, timeout_ = 70)
+    promises::then(fetch, onFulfilled = \(result) {
+      output$answer = result$result$value
+      output$done = T
+    }, onRejected = \(err) { output$done = T })
+    deadline = elapsed() + 70
+    while ((!output$done || !idle()) && elapsed() < deadline) tick()
+    check()
+    if (!idle()) fp_rg_fail()
+    if (is.null(output$answer)) return(list(status = NA_integer_, body = ""))
+    output$answer
+  }
+  list(request = request, close = close)
+}
+
+fp_rg_open = \(site, pace, work, register, browser = fp_rg_browser) {
+  guest = browser(pace, work)
+  ready = F
+  on.exit(if (!ready) guest$close())
+  decode = \(answer) {
+    if (!isTRUE(answer$status == 200L)) return(NULL)
+    tryCatch(jsonlite::fromJSON(answer$body, simplifyVector = F),
+      error = \(err) NULL)
+  }
+  coords = paste(format(site$latitude, digits = 15, decimal.mark = "."),
+    format(site$longitude, digits = 15, decimal.mark = "."), sep = ", ")
+  area = paste0(fp_rg_area, site$postal_code, "/",
+    utils::URLencode(coords, reserved = T))
+  if (!identical(decode(guest$request(area)), T)) fp_rg_fail()
+  address = list(country = "DE", postalCode = site$postal_code,
+    city = site$city, streetName = site$street,
+    streetNumber = site$house_number)
+  payload = list(actions = list(
+    list(action = "setShippingAddress", address = address),
+    list(action = "setShippingAddressCustomField",
+      name = "GeoCoordinates", value = coords)))
+  checked = decode(guest$request(fp_rg_cart, payload = payload))
+  actual = checked$custom$fields$RecentlyUsedWarehouseId
+  id = checked$id
+  valid_id = is.character(id) && length(id) == 1L && nzchar(id)
+  address_ok = all(vapply(names(address), \(key) {
+    identical(checked$shippingAddress[[key]], address[[key]])
+  }, logical(1)))
+  wid = as.character(site$warehouse_id)
+  if (!isTRUE(valid_id) || !address_ok || length(checked$lineItems) ||
+      !identical(as.character(actual), wid) || !register(id)) fp_rg_fail()
+  ready = T
+  request = \(url, query, collector) {
+    base = paste0(fp_rg_origin, "/php-product-api/v1/")
+    allowed = paste0(base, c("category", "products/prv", "products/pdp"),
+      "/warehouse/", wid)
+    stopifnot(url %in% allowed, identical(as.character(
+      collector$warehouse_id), wid))
+    req = do.call(httr2::req_url_query, c(list(httr2::request(url)), query))
+    guest$request(substring(req$url, nchar(fp_rg_origin) + 1L), id)
+  }
+  attr(request, "close") = guest$close
+  request
+}
+
+fp_rg_site_factory = \(sites, cfg, work, browser = fp_rg_browser,
+  clock = \() proc.time()[["elapsed"]], sleep = Sys.sleep) {
+  pace = fp_rg_pacer(cfg$min_request_interval_seconds, clock, sleep)
+  state = new.env(parent = emptyenv())
+  state$ids = character()
+  register = \(id) {
+    if (id %in% state$ids) return(F)
+    state$ids = c(state$ids, id)
+    T
+  }
+  \(wid) {
+    site = sites[sites$warehouse_id == wid, , drop = F]
+    stopifnot(nrow(site) == 1L)
+    fp_rg_open(site, pace, work, register, browser)
+  }
+}

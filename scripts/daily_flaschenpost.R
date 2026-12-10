@@ -19,11 +19,16 @@ root = normalizePath(file.path(dirname(script), ".."), mustWork = T)
 opts = commandArgs(trailingOnly = T)
 mode = opts[1]
 reassess = identical(mode, "--reassess")
+only = NULL
 if (reassess) {
   stopifnot(length(opts) == 5L,
     identical(Sys.getenv("FP_REASSESS_AUTHORIZED"), "true"),
     Sys.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch",
     grepl("^[0-9a-f]{40}$", opts[4]), grepl("^[0-9]+$", opts[5]))
+} else if (identical(mode, "--run") && length(opts) == 2L &&
+    grepl("^W[1-9][0-9]*$", opts[2])) {
+  only = as.integer(sub("^W", "", opts[2]))
+  stopifnot(!is.na(only))
 } else if (length(opts) != 1L || !mode %in% c("--plan", "--run")) {
   stop("Use --plan, --run or the manual reassessment workflow.", call. = F)
 }
@@ -33,11 +38,18 @@ auto = fp_dy_config(root)
 mw = rp_mw_load(root)
 verified = fp_preparation_verify(root)
 stopifnot(verified$ok, length(auto$warehouse_order) > 0L,
-  all(unlist(auto$warehouse_order) %in% rp_mw_ids(mw)))
+  identical(as.integer(unlist(auto$warehouse_order)), rp_mw_ids(mw)),
+  is.null(only) || only %in% rp_mw_ids(mw))
 fp = fp_load_preparation(root)
 date = fp_dy_today(auto)
 cat("Berlin date:", date, "\n")
 cat("Configured warehouses:", unlist(auto$warehouse_order), "\n")
+if (!identical(Sys.getenv("FP_REGIONAL_ENABLED"), "true")) {
+  auto$warehouse_order = list(as.integer(mw$reference_warehouse_id))
+  auto$verify_addresses = F
+}
+cat("Cloud warehouses:", unlist(auto$warehouse_order), "\n")
+stopifnot(is.null(only) || only %in% unlist(auto$warehouse_order))
 if (mode == "--plan") {
   cat("Status: offline plan verified\n")
   quit(status = 0L)
@@ -68,19 +80,25 @@ run = \() {
       system2("git", c(git, "merge-base", "--is-ancestor",
         opts[4], head)) == 0L,
       system2("git", c(git, "diff", "--quiet", opts[4], "--", "preparation",
-        "config", "R/preparation_api.R")) == 0L,
+        "config/analysis_annotations_20261125.csv",
+        "R/preparation_api.R")) == 0L,
       system2("git", c(git, "diff", "--quiet", "HEAD", "--",
-        "R", "scripts", "config", "preparation")) == 0L,
-      length(auto$warehouse_order) == 1L)
+        "R", "scripts", "config", "preparation")) == 0L)
     outcome = fp_dy_reassess(root, fp, mw, cfg, store, work, fp_rm_http(),
-      opts[2], as.integer(auto$warehouse_order[[1]]), opts[3], opts[4],
+      opts[2], as.integer(mw$reference_warehouse_id), opts[3], opts[4],
       revision, as.integer(opts[5]), Sys.getenv("GITHUB_RUN_ID"))
     cat("Offline reassessment verified:", outcome$commit,
       "| SKUs:", outcome$skus, "| raw responses:", outcome$responses,
       "| manifest SHA-256:", outcome$manifest_sha256, "\n")
     return("complete")
   }
-  result = fp_dy_run_day(root, fp, mw, cfg, auto, store, work, fp_rm_http())
+  factory = NULL
+  if (isTRUE(auto$verify_addresses)) {
+    sites = fp_rg_sites(as.integer(unlist(auto$warehouse_order)))
+    factory = fp_rg_site_factory(sites, cfg, work)
+  }
+  result = fp_dy_run_day(root, fp, mw, cfg, auto, store, work, fp_rm_http(),
+    address_factory = factory, only = only)
   cat("Status:", result$status, "\n")
   if (!is.null(result$warehouses)) {
     print(result$warehouses, row.names = F)

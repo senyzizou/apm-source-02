@@ -2,10 +2,21 @@
   "enabled": false,
   "timezone": "Europe/Berlin",
   "warehouse_order": [
-    36
+    36,
+    28,
+    45,
+    15,
+    29,
+    11,
+    12,
+    44,
+    3,
+    33,
+    46
   ],
   "allowed_category_sets": [
-    "reviewed_w36"
+    "reviewed_w36",
+    "baseline_reviewed"
   ],
   "authorization": {
     "valid_from": null,
@@ -13,5 +24,6 @@
   },
   "limits": {
     "max_attempts_per_warehouse_per_day": 2
-  }
+  },
+  "verify_addresses": true
 }

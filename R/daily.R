@@ -43,7 +43,7 @@ fp_dy_authorized = \(auto, date) {
   valid_date(end) && end >= start && date <= end
 }
 
-# A release exists only for one warehouse, today, and an existing baseline.
+# A new warehouse requires an explicitly approved first baseline.
 fp_dy_release = \(mw, auto, wid, date, today, store_wids) {
   ids = rp_mw_ids(mw)
   w = if (as.integer(wid) %in% ids) mw$warehouses[[which(ids == wid)]] else NULL
@@ -59,8 +59,8 @@ fp_dy_release = \(mw, auto, wid, date, today, store_wids) {
         !w$category_set %in% unlist(auto$allowed_category_sets)) {
       "baseline_not_reviewed"
     },
-    if (!as.integer(wid) %in% as.integer(store_wids)) {
-      "no_baseline_commit_automation_never_creates_baselines"
+    if (!wid %in% store_wids && !isTRUE(w$first_baseline_approved)) {
+      "no_approved_baseline"
     }
   )
   rel = list(
@@ -87,7 +87,8 @@ fp_dy_release = \(mw, auto, wid, date, today, store_wids) {
 
 fp_dy_failure_codes = \(values) {
   allowed = c("blocked_coverage", "blocked_collector", "blocked_privacy",
-    "interrupted_collection", "access_blocked", "http_403", "http_429",
+    "interrupted_collection", "access_blocked", "http_401", "http_403",
+    "http_429", "address_unconfirmed",
     "runtime_failure",
     "collector_blocker_is_category_only", "full_scope_run", "same_warehouse",
     "scope_roots_in_tree", "all_current_categories_fetched",
@@ -122,10 +123,18 @@ fp_dy_report_codes = \(values) {
 
 fp_dy_attempt = \(root, fp, release, cfg, store, work, transport,
   attempt, date, wid, started, site = NULL, clock = Sys.time,
-  capture_run = fp_lr_run_warehouse) {
+  capture_run = fp_lr_run_warehouse, address_factory = NULL) {
   is_live = !is.null(site)
+  address_required = isTRUE(started$address_required)
+  context_path = paste0(attempt, "/warehouse.rds")
+  proof = if (address_required) fp_rc_get(transport, context_path) else NULL
+  if (!is.null(proof)) {
+    stopifnot(identical(proof$warehouse_id, as.integer(wid)),
+      identical(proof$date, date))
+  }
   capture = fp_rc_read_checkpoint(transport, attempt)
   if (!is.null(capture)) {
+    stopifnot(!address_required || !is.null(proof))
     return(fp_rc_publish(transport, attempt, capture, store, date, wid))
   }
   rejected = paste0(attempt, "/rejected.rds")
@@ -139,11 +148,36 @@ fp_dy_attempt = \(root, fp, release, cfg, store, work, transport,
     fp_dy_report_codes(c("access_blocked", paste0("http_", access)))
     return(NULL)
   }
+  if (is_live && address_required) {
+    bound = tryCatch(address_factory(wid),
+      fp_access_blocked = \(err) {
+        fp_rc_put(transport, paste0(attempt, "/access_block.rds"),
+          as.integer(err$code))
+        stop(err)
+      }, fp_address_unconfirmed = \(err) NULL)
+    if (is.null(bound)) {
+      fp_dy_report_codes("address_unconfirmed")
+      fp_rc_put(transport, rejected, list(checks = "address_unconfirmed"))
+      return(NULL)
+    }
+    proof = list(warehouse_id = as.integer(wid), date = date,
+      confirmed_at = clock())
+    close = attr(bound, "close")
+    if (is.function(close)) on.exit(close(), add = T)
+    fp_rc_put(transport, context_path, proof)
+    site = bound
+  }
+  if (address_required && is.null(proof)) return(NULL)
+  if (address_required) {
+    index = match(wid, rp_mw_ids(release))
+    sessions = release$warehouses[[index]]$independent_sessions
+    release$warehouses[[index]]$independent_sessions = sessions + 1L
+  }
   run_id = paste0("run_w", wid, "_", date, "_", basename(attempt))
   if (!identical(started$revision, Sys.getenv("GITHUB_SHA"))) {
     stop("Replay requires the workflow revision that started the capture.")
   }
-  ctx = fp_rc_capture(transport, attempt, started$time, site, clock)
+  ctx = fp_rc_capture(transport, attempt, started$time, site, clock, proof)
   wait = if (is_live) Sys.sleep else \(seconds) invisible(NULL)
   out = tempfile("capture_", tmpdir = work)
   dir.create(out, mode = "0700")
@@ -151,7 +185,13 @@ fp_dy_attempt = \(root, fp, release, cfg, store, work, transport,
   result = tryCatch(capture_run(root, fp, release, cfg, wid,
     date, store, out, transport = ctx$request,
     clock = ctx$clock, sleep = wait, run_id = run_id),
-    fp_capture_incomplete = \(e) list(status = "interrupted_collection"))
+    fp_capture_incomplete = \(e) list(status = "interrupted_collection"),
+    fp_address_unconfirmed = \(e) list(status = "address_unconfirmed"),
+    error = \(e) {
+      if (!address_required || !startsWith(conditionMessage(e),
+          "HTTP request failed for ")) stop(e)
+      list(status = "interrupted_collection")
+    })
   if (!result$status %in% c("committed", "already_committed")) {
     codes = fp_dy_report_codes(c(result$status, result$failed,
       result$blocking))
@@ -166,7 +206,8 @@ fp_dy_attempt = \(root, fp, release, cfg, store, work, transport,
 
 fp_dy_run_day = \(root, fp, mw, cfg, auto, store, work, transport,
   now = Sys.time(), site = fp$fp_http_transport,
-  capture_run = fp_lr_run_warehouse, clock = Sys.time) {
+  capture_run = fp_lr_run_warehouse, clock = Sys.time,
+  address_factory = NULL, only = NULL) {
   today = fp_dy_today(auto, now)
   if (!fp_dy_authorized(auto, today)) {
     return(list(status = "blocked", date = today))
@@ -178,6 +219,10 @@ fp_dy_run_day = \(root, fp, mw, cfg, auto, store, work, transport,
     }
     current
   }
+  ids = as.integer(unlist(auto$warehouse_order))
+  stopifnot(length(ids) > 0L, !anyDuplicated(ids))
+  if (!is.null(only)) stopifnot(length(only) == 1L, only %in% ids)
+  require_addresses = isTRUE(auto$verify_addresses)
   cfg$live_authorized = T
   cfg$terms_cleared = T
   fp_rm_with_lock(transport, \() {
@@ -193,7 +238,19 @@ fp_dy_run_day = \(root, fp, mw, cfg, auto, store, work, transport,
       today)))
     rows = list()
     for (date in dates) {
-      for (wid in as.integer(unlist(auto$warehouse_order))) {
+      access_blocked = F
+      if (date == today && require_addresses) {
+        access_blocked = any(vapply(ids, \(wid) {
+          dir = sprintf("%s/%s/w%d", runs, date, wid)
+          attempts = fp_rm_children(transport, dir)
+          any(vapply(attempts[grepl("^a[0-9]{2}$", attempts)], \(name) {
+            path = paste(dir, name, "access_block.rds", sep = "/")
+            !is.null(fp_rc_get(transport, path))
+          }, logical(1)))
+        }, logical(1)))
+      }
+      for (wid in ids) {
+        if (date == today && !is.null(only) && wid != only) next
         dir = sprintf("%s/%s/w%d", runs, date, wid)
         attempts = sort(fp_rm_children(transport, dir))
         attempts = attempts[grepl("^a[0-9]{2}$", attempts)]
@@ -228,10 +285,13 @@ fp_dy_run_day = \(root, fp, mw, cfg, auto, store, work, transport,
           path = paste0(dir, "/", name, "/access_block.rds")
           !is.null(fp_rc_get(transport, path))
         }, logical(1)))
-        if (is.null(id) && date == today && !blocked &&
+        if (is.null(id) && date == today && !blocked && !access_blocked &&
             length(attempts) < auto$limits$max_attempts_per_warehouse_per_day) {
+          stopifnot(!require_addresses || is.function(address_factory))
+          interval = max(fp$runner$min_interval_seconds,
+            cfg$min_request_interval_seconds)
           pre = fp_lr_preflight(root, release$mw, cfg, wid, date, store,
-            work, work, as.integer(fp$runner$min_interval_seconds))
+            work, work, interval, confirm_address = require_addresses)
           if (!pre$ok) {
             fp_dy_report_codes(pre$checks$check[!pre$checks$ok])
             stop("Preflight failed.", call. = F)
@@ -239,15 +299,20 @@ fp_dy_run_day = \(root, fp, mw, cfg, auto, store, work, transport,
           attempt = sprintf("%s/a%02d", dir, length(attempts) + 1L)
           started = list(time = berlin_clock(),
             revision = Sys.getenv("GITHUB_SHA"))
+          if (require_addresses) {
+            started$warehouse_id = wid
+            started$date = date
+            started$address_required = T
+          }
           fp_rm_mkcols(transport, paste0(attempt, "/responses/placeholder"))
           fp_rc_put(transport, paste0(attempt, "/started.rds"), started)
           id = fp_dy_attempt(root, fp, release$mw, cfg, store, work,
             transport, attempt, date, wid, started, site, berlin_clock,
-            capture_run)
+            capture_run, address_factory)
         }
         status = if (!is.null(historical)) historical else if (!is.null(id)) {
           "verified"
-        } else if (blocked) {
+        } else if (blocked || access_blocked) {
           "access_blocked"
         } else "incomplete"
         rows[[length(rows) + 1L]] = data.frame(date = date,
