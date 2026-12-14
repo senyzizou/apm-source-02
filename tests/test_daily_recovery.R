@@ -63,29 +63,6 @@ fake$block = F
 # 1) SYNTHETIC OBSERVATIONS AND TRANSPORT FAILURE
 # <-----------------------------------------------------------------------------
 
-put_day = \(store, date, run_id, reassessment = NULL, wid = 36L) {
-  data = read.csv("tests/fixtures/synthetic_w36.csv",
-    colClasses = "character")
-  data$retailer = "flaschenpost"
-  data$warehouse_id = as.character(wid)
-  data$daily_date = date
-  data$run_id = run_id
-  data$observed_at = paste0(date, "T09:15:00Z")
-  data$product_key = data$sku
-  data$observation_key = rp_mw_obs_key("flaschenpost", wid, data$sku, date)
-  data$listing_state = "listed"
-  required = union(fp_vs_observation_columns(), fp_vs_tracked_columns())
-  data[setdiff(required, names(data))] = NA_character_
-  shard = tempfile(fileext = ".csv.gz")
-  receipt = tempfile(fileext = ".json")
-  on.exit(unlink(c(shard, receipt)), add = T)
-  fp_vs_write_gz(data, shard)
-  fp_vs_write_json(list(date = date, warehouse_id = wid, run_id = run_id,
-    n_products = nrow(data), observations = list(sha256 = fp_vs_hash(shard),
-      path = "observations.csv.gz"), reassessment = reassessment), receipt)
-  fp_vs_ingest(store, shard, receipt, wid)
-}
-
 seed = file.path(scratch, "baseline")
 fp_vs_init(seed)
 stopifnot(put_day(seed, "2026-11-24", "baseline") == "committed")

@@ -189,7 +189,10 @@ fp_dy_attempt = \(root, fp, release, cfg, store, work, transport,
     date, store, out, transport = ctx$request,
     clock = ctx$clock, sleep = wait, run_id = run_id),
     fp_capture_incomplete = \(e) list(status = "interrupted_collection"),
-    fp_address_unconfirmed = \(e) list(status = "address_unconfirmed"),
+    fp_address_unconfirmed = \(e) list(status = "address_unconfirmed",
+      diagnostic = list(stage = e$stage, http_status = e$http_status,
+        expected_warehouse_id = as.integer(wid),
+        actual_warehouse_id = e$actual_warehouse)),
     error = \(e) {
       if (!address_required || !startsWith(conditionMessage(e),
           "HTTP request failed for ")) stop(e)
@@ -198,7 +201,8 @@ fp_dy_attempt = \(root, fp, release, cfg, store, work, transport,
   if (!result$status %in% c("committed", "already_committed")) {
     codes = fp_dy_report_codes(c(result$status, result$failed,
       result$blocking))
-    fp_rc_put(transport, rejected, list(status = result$status, checks = codes))
+    fp_rc_put(transport, rejected, c(list(status = result$status,
+      checks = codes), result$diagnostic))
     return(NULL)
   }
   id = fp_vs_find_commit(store, date, wid)
@@ -210,7 +214,8 @@ fp_dy_attempt = \(root, fp, release, cfg, store, work, transport,
 fp_dy_run_day = \(root, fp, mw, cfg, auto, store, work, transport,
   now = Sys.time(), site = fp$fp_http_transport,
   capture_run = fp_lr_run_warehouse, clock = Sys.time,
-  address_factory = NULL, only = NULL) {
+  address_factory = NULL, only = NULL, current_only = F,
+  with_lock = fp_rm_with_lock) {
   today = fp_dy_today(auto, now)
   if (!fp_dy_authorized(auto, today)) {
     return(list(status = "blocked", date = today))
@@ -228,7 +233,7 @@ fp_dy_run_day = \(root, fp, mw, cfg, auto, store, work, transport,
   require_addresses = isTRUE(auto$verify_addresses)
   cfg$live_authorized = T
   cfg$terms_cleared = T
-  fp_rm_with_lock(transport, \() {
+  with_lock(transport, \() {
     if (file.exists(store)) stop("Daily run requires a fresh local store.")
     fp_rm_restore(transport, store)
     history = fp_vs_history(store)
@@ -239,6 +244,7 @@ fp_dy_run_day = \(root, fp, mw, cfg, auto, store, work, transport,
     last = max(vapply(history, \(m) m$date, ""))
     dates = sort(unique(c(dates[dates >= last & dates <= today], last,
       today)))
+    if (current_only) dates = today
     rows = list()
     for (date in dates) {
       access_blocked = F

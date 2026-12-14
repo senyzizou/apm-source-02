@@ -20,18 +20,28 @@ The pipeline is implemented in R 4.6.0. Package versions are pinned in the
 corrections apply to the relevant product version from their recorded effective
 date. Original observations and earlier analyses are preserved.
 
-The regional collection runs daily at 10:15 Europe/Berlin. It confirms each
-configured warehouse in a fresh guest session and maintains at least 10.1
-seconds between retailer requests across all sessions. The address register is
-provided through the restricted `FP_REGIONAL_SITES` Actions secret. The
-`FP_REGIONAL_ENABLED` Actions variable switches the cloud schedule from W36
-to the regional roster. Collection receipts identify the warehouse. The
-collector uses the existing price classification and W36 archive format.
+The regional collection runs daily at 10:15 Europe/Berlin. Each reference
+address has a stable site ID. The collector confirms the address and warehouse
+in a fresh guest session, rechecks the binding during collection and before
+publication, and maintains at least 10.1 seconds between retailer requests.
+A new warehouse assignment needs independent confirmation in a second session.
+The archive records the actual and prior warehouse IDs for each site and day.
+When distinct addresses share a warehouse, each address keeps its own capture.
+The restricted daily summary identifies the shared warehouse and site IDs.
 
-The daily job validates and publishes each warehouse separately. A same-day
-`collect` dispatch can target a single warehouse with the `warehouse` input
-such as `W29`. Verified captures are restored from the archive and repeat
-dispatches reuse those captures. HTTP access blocks stop the regional run.
+The Actions secret `FP_REGIONAL_SITES` provides the private address register,
+including `site_id`, `historical_warehouse_id`, the last confirmed
+`warehouse_id` and the GISD fields. `FP_REGIONAL_ENABLED` selects the regional
+schedule. A same-day `collect` dispatch can target a single site via the
+`site` input. The job restores verified captures before repeating collection.
+HTTP access blocks stop the regional run.
+
+For regional analysis, `fp_geo_panel()` verifies the archive, response journal
+and address binding before returning a panel with `site_id`. Use the site ID
+with the date and SKU as the observation key. The function also accepts a
+verified local site receipt from a restored outage archive when there is no
+cloud receipt for that site-day. Legacy warehouse restores and the existing
+classification rules remain available.
 
 ## Offline tests
 

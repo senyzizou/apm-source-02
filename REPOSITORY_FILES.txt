@@ -6,6 +6,8 @@ R/archive.R
 R/compare.R
 R/coverage.R
 R/daily.R
+R/geographic_archive.R
+R/geographic_daily.R
 R/historical.R
 R/liverun.R
 R/migrate.R
@@ -62,5 +64,6 @@ tests/fixtures/synthetic_w36.csv
 tests/helpers_remote.R
 tests/test_ci_synthetic.R
 tests/test_daily_recovery.R
+tests/test_geographic_daily.R
 tests/test_remote_state.R
 tests/test_versioned.R

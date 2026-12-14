@@ -67,9 +67,17 @@ fp_rg_assert_browser = \() {
   invisible(chrome)
 }
 
-fp_rg_fail = \(stage, status = NA_integer_) {
+fp_rg_fail = \(stage, status = NA_integer_, actual = NA_integer_) {
   stop(errorCondition("Warehouse address verification failed.",
-    stage = stage, http_status = status, class = "fp_address_unconfirmed"))
+    stage = stage, http_status = status, actual_warehouse = actual,
+    class = "fp_address_unconfirmed"))
+}
+
+fp_rg_warehouse = \(value) {
+  if ((!is.numeric(value) && !is.character(value)) ||
+      length(value) != 1L || is.na(value) ||
+      !grepl("^[1-9][0-9]*$", as.character(value))) return(NA_integer_)
+  suppressWarnings(as.integer(value))
 }
 
 fp_rg_browser = \(pace, work) {
@@ -223,13 +231,16 @@ fp_rg_browser = \(pace, work) {
     while ((!output$done || !idle()) && elapsed() < deadline) tick()
     check()
     if (!idle()) fp_rg_fail("browser_request_timeout")
-    if (is.null(output$answer)) return(list(status = NA_integer_, body = ""))
+    if (length(output$answer$status) != 1L) {
+      return(list(status = NA_integer_, body = ""))
+    }
     output$answer
   }
   list(request = request, close = close)
 }
 
-fp_rg_open = \(site, pace, work, register, browser = fp_rg_browser) {
+fp_rg_open = \(site, pace, work, register, browser = fp_rg_browser,
+  guard = F) {
   guest = browser(pace, work)
   ready = F
   on.exit(if (!ready) guest$close())
@@ -255,29 +266,48 @@ fp_rg_open = \(site, pace, work, register, browser = fp_rg_browser) {
       name = "GeoCoordinates", value = coords)))
   checked = decode(guest$request(fp_rg_cart, payload = payload), "cart")
   if (!is.list(checked)) fp_rg_fail("cart_payload", 200L)
-  actual = checked$custom$fields$RecentlyUsedWarehouseId
+  actual = fp_rg_warehouse(checked$custom$fields$RecentlyUsedWarehouseId)
   id = checked$id
   valid_id = is.character(id) && length(id) == 1L && nzchar(id)
   address_ok = all(vapply(names(address), \(key) {
     identical(checked$shippingAddress[[key]], address[[key]])
   }, logical(1)))
   wid = as.character(site$warehouse_id)
-  if (!address_ok) fp_rg_fail("address_echo", 200L)
-  if (!identical(as.character(actual), wid)) fp_rg_fail("warehouse_id", 200L)
+  if (!address_ok) fp_rg_fail("address_echo", 200L, actual)
   if (!isTRUE(valid_id) || length(checked$lineItems) || !register(id)) {
-    fp_rg_fail("guest_session", 200L)
+    fp_rg_fail("guest_session", 200L, actual)
+  }
+  if (!identical(as.character(actual), wid)) {
+    fp_rg_fail("warehouse_id", 200L, actual)
   }
   ready = T
+  verify = \() {
+    cart = decode(guest$request(fp_rg_cart, id, payload), "cart_recheck")
+    if (!is.list(cart) || !identical(cart$id, id) || length(cart$lineItems) ||
+        !all(vapply(names(address), \(key) {
+          identical(cart$shippingAddress[[key]], address[[key]])
+        }, logical(1)))) fp_rg_fail("cart_recheck_session", 200L)
+    observed = fp_rg_warehouse(cart$custom$fields$RecentlyUsedWarehouseId)
+    if (!identical(observed, actual)) {
+      fp_rg_fail("cart_recheck_warehouse", 200L, observed)
+    }
+    invisible(T)
+  }
+  tracking = new.env(parent = emptyenv())
+  tracking$count = 0L
   request = \(url, query, collector) {
     base = paste0(fp_rg_origin, "/php-product-api/v1/")
     allowed = paste0(base, c("category", "products/prv", "products/pdp"),
       "/warehouse/", wid)
     stopifnot(url %in% allowed, identical(as.character(
       collector$warehouse_id), wid))
+    tracking$count = tracking$count + 1L
+    if (guard && tracking$count %% 25L == 0L) verify()
     req = do.call(httr2::req_url_query, c(list(httr2::request(url)), query))
     guest$request(substring(req$url, nchar(fp_rg_origin) + 1L), id)
   }
   attr(request, "close") = guest$close
+  if (guard) attr(request, "verify") = verify
   request
 }
 

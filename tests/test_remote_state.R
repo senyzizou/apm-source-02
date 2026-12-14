@@ -50,6 +50,41 @@ fixtures = file.path(root, "tests", "fixtures")
 
 cat("\n=== REMOTE STATE AND ABORT SCENARIOS ===\n")
 
+base = "https://box.uke.de/remote.php/dav/files/synthetic-user"
+check("Nextcloud endpoint must match the configured account",
+  identical(fp_rm_webdav_base(paste0(base, "/"), "synthetic-user"), base) &&
+    inherits(try(fp_rm_webdav_base(base, "other-user"), silent = T),
+      "try-error") &&
+    inherits(try(fp_rm_webdav_base(paste0(base, "?x=1"), "synthetic-user"),
+      silent = T), "try-error") &&
+    inherits(try(fp_rm_webdav_base(sub("uke.de", "uke.de.invalid", base,
+      fixed = T), "synthetic-user"), silent = T), "try-error"))
+dav_settings = c(FP_UKEBOX_WEBDAV_URL = base,
+  FP_UKEBOX_USERNAME = "synthetic-user", FP_UKEBOX_APP_PASSWORD = "synthetic")
+captured = new.env(parent = emptyenv())
+dav = fp_rm_http(get = \(key) unname(dav_settings[key]),
+  perform = \(req, output) {
+    captured$request = req
+    if (req$method == "PROPFIND") {
+      parent = "/remote.php/dav/files/synthetic-user/APM/flaschenpost/versioned"
+      writeLines(paste0('<d:multistatus xmlns:d="DAV:"><d:response><d:href>',
+        parent, '/markers/</d:href></d:response><d:response><d:href>',
+        parent, '/markers/commits/</d:href></d:response></d:multistatus>'),
+        output)
+      return(207L)
+    }
+    201L
+  })
+check("Nextcloud directory hrefs keep the existing listing semantics",
+  identical(fp_rm_children(dav, paste0(fp_rm_base, "/markers")), "commits") &&
+    identical(captured$request$url, paste0(base, "/", fp_rm_base,
+      "/markers")) &&
+    identical(captured$request$headers[["Depth"]], "1"))
+check("Nextcloud writes keep the conditional create header",
+  dav("PUT_NEW", paste0(fp_rm_base, "/synthetic")) == 201L &&
+    identical(captured$request$headers[["If-None-Match"]], "*") &&
+    !captured$request$options$followlocation)
+
 # <=============================================================================
 # <=============================================================================
 # <=============================================================================
