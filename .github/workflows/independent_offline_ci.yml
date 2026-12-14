@@ -1,0 +1,55 @@
+name: Independent offline CI
+on:
+  push:
+    branches:
+      - ci/nextcloud-ubuntu
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      TZ: Europe/Berlin
+      LANG: C.UTF-8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: "0ce7dbcb1eabaf5f7cf62718a58cc9b6f4d88e35"
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05
+        with:
+          r-version: '4.6.0'
+          use-public-rspm: false
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libcurl4-openssl-dev libssl-dev libxml2-dev zlib1g-dev
+      - name: Cache pinned R packages
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ runner.temp }}/flaschenpost-r
+          key: ubuntu-24.04-${{ runner.arch }}-r-4.6.0-${{ hashFiles('preparation/config/ubuntu_packages.csv', 'config/browser_packages.csv', 'scripts/install_packages.R') }}
+      - name: Install pinned R packages
+        env:
+          FP_ISOLATED_R_LIBRARY: ${{ runner.temp }}/flaschenpost-r
+        run: |
+          Rscript --vanilla scripts/install_packages.R --install-for-preflight
+          printf 'R_LIBS_USER=%s\n' "$FP_ISOLATED_R_LIBRARY" >> "$GITHUB_ENV"
+      - name: Verify release and run synthetic tests
+        run: |
+          Rscript --vanilla scripts/check_release.R
+          Rscript --vanilla tests/test_ci_synthetic.R
+          Rscript --vanilla tests/test_versioned.R
+          Rscript --vanilla tests/test_remote_state.R
+          Rscript --vanilla tests/test_daily_recovery.R
+          Rscript --vanilla tests/test_geographic_daily.R
+
+      - name: Verify the regional browser runtime
+        run: |
+          Rscript --vanilla -e 'source("R/regional_session.R"); fp_rg_assert_browser()'
+      - name: Verify the regional plan
+        env:
+          FP_REGIONAL_ENABLED: 'true'
+        run: Rscript --vanilla scripts/daily_flaschenpost.R --plan
