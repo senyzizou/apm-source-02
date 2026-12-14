@@ -560,6 +560,18 @@ fp_rm_put_record = \(transport, date, wid, record) {
 # 6) HTTP TRANSPORT (BUILT BUT NOT USED BY THE OFFLINE STAGE)
 # <-----------------------------------------------------------------------------
 
+fp_rm_webdav_base = \(url, user) {
+  host = "https://box.uke.de/remote.php"
+  base = unname(sub("/+$", "", url))
+  account = length(user) == 1L && !is.na(user) &&
+    grepl("^[A-Za-z0-9._~-]+$", user) && !user %in% c(".", "..")
+  if (identical(base, paste0(host, "/webdav")) ||
+      (account && identical(base, paste0(host, "/dav/files/", user)))) {
+    return(base)
+  }
+  stop("Unexpected WebDAV endpoint.", call. = F)
+}
+
 # Credentials come from FP_UKEBOX_* variables only; nothing is stored here.
 # `perform(req, output)` can be replaced to test request building offline.
 fp_rm_http = \(get = Sys.getenv, perform = NULL) {
@@ -569,10 +581,7 @@ fp_rm_http = \(get = Sys.getenv, perform = NULL) {
   if (any(!nzchar(trimws(values)))) {
     stop("Missing Flaschenpost WebDAV environment variables.", call. = F)
   }
-  base = sub("/+$", "", unname(values[1]))
-  if (!identical(base, "https://box.uke.de/remote.php/webdav")) {
-    stop("Unexpected Flaschenpost WebDAV endpoint.", call. = F)
-  }
+  base = fp_rm_webdav_base(values[1], values[2])
   if (is.null(perform)) {
     perform = \(req, output) {
       httr2::resp_status(httr2::req_perform(req, path = output))

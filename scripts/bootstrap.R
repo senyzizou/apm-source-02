@@ -28,7 +28,7 @@ load_regional = \(root = ".") {
     "versioned", "annotations", "archive", "migrate",
     "coverage", "pipeline", "liverun", "verify",
     "regional_price", "regional_session", "remote", "recovery", "daily",
-    "analysis_view")) {
+    "geographic_archive", "geographic_daily", "analysis_view")) {
     source(file.path(root, "R", paste0(mod, ".R")), local = F)
   }
   invisible(config)

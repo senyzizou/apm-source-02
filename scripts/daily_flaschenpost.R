@@ -20,6 +20,7 @@ opts = commandArgs(trailingOnly = T)
 mode = opts[1]
 reassess = identical(mode, "--reassess")
 only = NULL
+site_only = NULL
 if (reassess) {
   stopifnot(length(opts) == 5L,
     identical(Sys.getenv("FP_REASSESS_AUTHORIZED"), "true"),
@@ -29,6 +30,9 @@ if (reassess) {
     grepl("^W[1-9][0-9]*$", opts[2])) {
   only = as.integer(sub("^W", "", opts[2]))
   stopifnot(!is.na(only))
+} else if (identical(mode, "--run") && length(opts) == 3L &&
+    identical(opts[2L], "--site")) {
+  site_only = opts[3L]
 } else if (length(opts) != 1L || !mode %in% c("--plan", "--run")) {
   stop("Use --plan, --run or the manual reassessment workflow.", call. = F)
 }
@@ -43,13 +47,18 @@ stopifnot(verified$ok, length(auto$warehouse_order) > 0L,
 fp = fp_load_preparation(root)
 date = fp_dy_today(auto)
 cat("Berlin date:", date, "\n")
-cat("Configured warehouses:", unlist(auto$warehouse_order), "\n")
-if (!identical(Sys.getenv("FP_REGIONAL_ENABLED"), "true")) {
+if (identical(Sys.getenv("FP_REGIONAL_ENABLED"), "true")) {
+  cat("Regional reference locations:", length(auto$warehouse_order), "\n")
+} else {
   auto$warehouse_order = list(as.integer(mw$reference_warehouse_id))
   auto$verify_addresses = F
+  cat("Cloud warehouse:", unlist(auto$warehouse_order), "\n")
 }
-cat("Cloud warehouses:", unlist(auto$warehouse_order), "\n")
 stopifnot(is.null(only) || only %in% unlist(auto$warehouse_order))
+if (!reassess && isTRUE(auto$verify_addresses) && !is.null(only)) {
+  stop("Regional recovery must select --site <site-id>.", call. = F)
+}
+stopifnot(is.null(site_only) || isTRUE(auto$verify_addresses))
 if (mode == "--plan") {
   cat("Status: offline plan verified\n")
   quit(status = 0L)
@@ -92,13 +101,16 @@ run = \() {
       "| manifest SHA-256:", outcome$manifest_sha256, "\n")
     return("complete")
   }
-  factory = NULL
   if (isTRUE(auto$verify_addresses)) {
-    sites = fp_rg_sites(as.integer(unlist(auto$warehouse_order)))
-    factory = fp_rg_site_factory(sites, cfg, work)
+    ids = as.integer(unlist(auto$warehouse_order))
+    sites = fp_geo_references(ids)
+    result = fp_geo_run(root, fp, mw, cfg, auto, sites, work,
+      fp_rm_http(), only = site_only)
+    cat("Regional collection status:", result$status, "\n")
+    return(result$status)
   }
   result = fp_dy_run_day(root, fp, mw, cfg, auto, store, work, fp_rm_http(),
-    address_factory = factory, only = only)
+    only = only)
   cat("Status:", result$status, "\n")
   if (!is.null(result$warehouses)) {
     print(result$warehouses, row.names = F)
