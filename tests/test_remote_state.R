@@ -643,3 +643,61 @@ cat(sprintf(
 if (tally$fail > 0L) {
   stop(tally$fail, " test(s) failed", call. = F)
 }
+
+# An unconfirmed release cannot mask the collection error or imply success.
+lock_fixture = \(fault = "none") {
+  state = new.env()
+  state$present = F
+  state$info = NULL
+  state$deletes = 0L
+  request = \(method, path, input = NULL, output = NULL) {
+    if (method == "MKCOL") return(405L)
+    if (method == "MKCOL_LOCK") {
+      state$present = T
+      return(201L)
+    }
+    if (method == "PUT_NEW") {
+      if (fault == "metadata") return(412L)
+      state$info = readBin(input, "raw", n = file.size(input))
+      return(201L)
+    }
+    if (method == "GET") {
+      if (is.null(state$info)) return(404L)
+      writeBin(state$info, output)
+      return(200L)
+    }
+    if (method == "DELETE_LOCK") {
+      state$deletes = state$deletes + 1L
+      if (fault == "release") return(409L)
+      state$present = F
+      state$info = NULL
+      if (fault == "lost_response") stop("synthetic response lost")
+      return(204L)
+    }
+    stopifnot(method == "PROPFIND")
+    if (state$present) 207L else 404L
+  }
+  list(request = request, state = state)
+}
+for (fault in c("none", "lost_response")) {
+  fixture = lock_fixture(fault)
+  stopifnot(identical(fp_rm_with_lock(fixture$request, \() 7L), 7L),
+    !fixture$state$present, fixture$state$deletes == 1L)
+}
+fixture = lock_fixture("release")
+err = tryCatch(fp_rm_with_lock(fixture$request, \() {
+  stop("synthetic collection failure", call. = F)
+}), error = identity)
+stopifnot(conditionMessage(err) == "synthetic collection failure",
+  fixture$state$present, fixture$state$deletes == 1L)
+fixture = lock_fixture("release")
+err = tryCatch(fp_rm_with_lock(fixture$request, \() 7L), error = identity)
+stopifnot(inherits(err, "fp_remote_error"), err$reason == "lock_release",
+  fixture$state$present, fixture$state$deletes == 1L)
+fixture = lock_fixture("metadata")
+err = tryCatch(fp_rm_with_lock(fixture$request, \() {
+  stop("collector must not run")
+}), error = identity)
+stopifnot(inherits(err, "fp_remote_error"), err$reason == "lock_metadata",
+  fixture$state$present, fixture$state$deletes == 0L)
+cat("Writer ownership and non-destructive failure diagnostics passed.\n")

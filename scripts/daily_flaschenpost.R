@@ -127,6 +127,10 @@ outcome = tryCatch(suppressMessages(suppressWarnings(run())),
   }, fp_capture_incomplete = \(e) {
     fp_dy_report_codes("interrupted_collection")
     "incomplete"
+  }, fp_remote_error = \(e) {
+    fp_dy_report_codes("runtime_failure")
+    cat("WebDAV diagnostic:", e$reason, e$method, e$http_status, "\n")
+    "incomplete"
   }, error = \(e) {
     fp_dy_report_codes("runtime_failure")
     "incomplete"

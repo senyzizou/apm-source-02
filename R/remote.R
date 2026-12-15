@@ -240,8 +240,12 @@ fp_rm_write_lock_info = \(transport) {
   on.exit(unlink(tmp), add = T)
   jsonlite::write_json(info, tmp,
     auto_unbox = T, pretty = T)
-  transport("PUT_NEW", fp_rm_lock_info_path,
-    input = tmp)
+  status = transport("PUT_NEW", fp_rm_lock_info_path, input = tmp)
+  if (!status %in% c(201L, 204L)) {
+    stop(errorCondition("Writer lock metadata not created.",
+      class = "fp_remote_error", reason = "lock_metadata", method = "PUT_NEW",
+      http_status = status))
+  }
   invisible(info)
 }
 
@@ -314,9 +318,40 @@ fp_rm_with_lock = \(transport, work) {
       ". Use fp_rm_break_lock() if stale.",
       call. = F)
   }
-  on.exit(transport("DELETE_LOCK", lock), add = T)
-  fp_rm_write_lock_info(transport)
-  work()
+  info = NULL
+  attempted = F
+  release = \() {
+    confirmed = tryCatch({
+      if (is.null(info) || !identical(fp_rm_read_lock_info(transport), info)) {
+        return(F)
+      }
+      # A lost DELETE response is recoverable if absence can be confirmed.
+      tryCatch(transport("DELETE_LOCK", lock), error = \(e) NULL)
+      identical(transport("PROPFIND", lock), 404L)
+    }, error = \(e) F)
+    confirmed
+  }
+  report_release_failure = \() {
+    cat("Writer lock release unconfirmed; verify ownership before recovery.\n")
+    flush.console()
+  }
+  on.exit({
+    if (!attempted && !release()) report_release_failure()
+  }, add = T)
+  info = fp_rm_write_lock_info(transport)
+  if (!identical(fp_rm_read_lock_info(transport), info)) {
+    stop(errorCondition("Writer lock metadata not verified.",
+      class = "fp_remote_error", reason = "lock_metadata", method = "GET"))
+  }
+  result = work()
+  attempted = T
+  if (!release()) {
+    report_release_failure()
+    stop(errorCondition("Writer lock release unconfirmed.",
+      class = "fp_remote_error", reason = "lock_release",
+      method = "DELETE_LOCK"))
+  }
+  result
 }
 
 fp_rm_publish_store = \(transport, store, locked = F) {
@@ -609,13 +644,19 @@ fp_rm_http = \(get = Sys.getenv, perform = NULL) {
       req = httr2::req_headers(req, `If-None-Match` = "*")
     }
     if (!is.null(input)) req = httr2::req_body_file(req, input)
-    status = tryCatch(suppressWarnings(perform(req, output)),
-      error = \(e) NA_integer_)
-    if (length(status) != 1L || is.na(status)) {
-      stop("Flaschenpost WebDAV transport failure.", call. = F)
+    status = tryCatch(suppressWarnings(perform(req, output)), error = identity)
+    if (inherits(status, "error") || length(status) != 1L || is.na(status)) {
+      timeout = inherits(status, "error") &&
+        (inherits(status, "curl_error_operation_timedout") ||
+         inherits(status$parent, "curl_error_operation_timedout"))
+      stop(errorCondition("Flaschenpost WebDAV transport failure.",
+        class = "fp_remote_error", reason = if (timeout) "timeout" else
+          "transport", method = method))
     }
     if (!status %in% c(200L, 201L, 204L, 207L, 404L, 405L, 409L, 412L)) {
-      stop("Flaschenpost WebDAV stopped at HTTP ", status, ".", call. = F)
+      stop(errorCondition(paste0("Flaschenpost WebDAV stopped at HTTP ",
+        status, "."), class = "fp_remote_error", reason = "http",
+        method = method, http_status = status))
     }
     as.integer(status)
   }
