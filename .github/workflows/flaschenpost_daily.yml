@@ -140,6 +140,7 @@ jobs:
             "$REASSESS_DATE" "$REASSESS_ATTEMPT" "$CAPTURE_REVISION" "$EXPECTED_SKUS"
       - name: Collect or recover regional warehouses
         id: collect
+        continue-on-error: ${{ github.job == 'w36' }}
         if: >-
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
           (github.event_name == 'schedule' ||
@@ -161,6 +162,11 @@ jobs:
           else
             Rscript --vanilla scripts/daily_flaschenpost.R --run
           fi
+      - name: Confirm publication or an eligible recovery
+        if: >-
+          always() && github.job == 'w36' && steps.collect.outcome == 'failure' &&
+          (steps.collect.outputs.retry_date == '' || github.run_attempt != 1)
+        run: exit 1
       - name: Report outcome
         if: always()
         env:
@@ -171,7 +177,7 @@ jobs:
   resume:
     needs: w36
     if: >-
-      always() && needs.w36.result == 'failure' &&
+      needs.w36.result == 'success' &&
       needs.w36.outputs.retry_date != '' && github.event_name == 'schedule' &&
       github.run_attempt == 1 && vars.FP_REGIONAL_ENABLED == 'true' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
