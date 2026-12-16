@@ -55,10 +55,12 @@ jobs:
   w36:
     runs-on: ubuntu-24.04
     timeout-minutes: 345
-    env:
+    env: &collection_env
       TZ: Europe/Berlin
       LANG: C.UTF-8
-    steps:
+    outputs:
+      retry_date: ${{ steps.collect.outputs.retry_date }}
+    steps: &collection_steps
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -137,6 +139,8 @@ jobs:
           Rscript --vanilla scripts/daily_flaschenpost.R --reassess \
             "$REASSESS_DATE" "$REASSESS_ATTEMPT" "$CAPTURE_REVISION" "$EXPECTED_SKUS"
       - name: Collect or recover regional warehouses
+        id: collect
+        continue-on-error: ${{ github.job == 'w36' }}
         if: >-
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
           (github.event_name == 'schedule' ||
@@ -148,6 +152,7 @@ jobs:
           FP_REGIONAL_ENABLED: ${{ vars.FP_REGIONAL_ENABLED }}
           FP_REGIONAL_SITES: ${{ secrets.FP_REGIONAL_SITES }}
           FP_RECOVERY_SITE: ${{ inputs.site }}
+          FP_RETRY_DATE: ${{ needs.w36.outputs.retry_date }}
           FP_UKEBOX_WEBDAV_URL: ${{ secrets.FP_UKEBOX_WEBDAV_URL }}
           FP_UKEBOX_USERNAME: ${{ secrets.FP_UKEBOX_USERNAME }}
           FP_UKEBOX_APP_PASSWORD: ${{ secrets.FP_UKEBOX_APP_PASSWORD }}
@@ -157,9 +162,26 @@ jobs:
           else
             Rscript --vanilla scripts/daily_flaschenpost.R --run
           fi
+      - name: Confirm publication or an eligible recovery
+        if: >-
+          always() && github.job == 'w36' && steps.collect.outcome == 'failure' &&
+          (steps.collect.outputs.retry_date == '' || github.run_attempt != 1)
+        run: exit 1
       - name: Report outcome
         if: always()
         env:
           WORKFLOW_RESULT: ${{ job.status }}
           RUN_MODE: ${{ inputs.mode || github.event_name }}
         run: printf 'Mode %s · outcome %s\n' "$RUN_MODE" "$WORKFLOW_RESULT" >> "$GITHUB_STEP_SUMMARY"
+
+  resume:
+    needs: w36
+    if: >-
+      needs.w36.result == 'success' &&
+      needs.w36.outputs.retry_date != '' && github.event_name == 'schedule' &&
+      github.run_attempt == 1 && vars.FP_REGIONAL_ENABLED == 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    env: *collection_env
+    steps: *collection_steps
