@@ -85,6 +85,26 @@ check("Nextcloud writes keep the conditional create header",
     identical(captured$request$headers[["If-None-Match"]], "*") &&
     !captured$request$options$followlocation)
 
+captured$calls = 0L
+captured$waits = numeric()
+retry = fp_rm_http(get = \(key) unname(dav_settings[key]),
+  perform = \(req, output) {
+    captured$calls = captured$calls + 1L
+    if (captured$calls <= 2L) return(503L)
+    200L
+  }, wait = \(delay) { captured$waits = c(captured$waits, delay) })
+remote_file = paste0(fp_rm_base, "/synthetic")
+check("Only bounded reads retry temporary WebDAV replies",
+  retry("GET", remote_file) == 200L && captured$calls == 3L &&
+    identical(captured$waits, c(2, 4)))
+captured$calls = 0L
+failure = tryCatch(retry("MKCOL_LOCK", remote_file), error = identity)
+check("A lock mutation is never repeated after an ambiguous reply",
+  captured$calls == 1L && inherits(failure, "fp_remote_error"))
+check("Runtime diagnostics expose only a fixed phase label",
+  identical(fp_dy_failure_stage(list(quote(fp_geo_run()),
+    quote(fp_geo_bind()), quote(secret_bearing_call()))), "address_bind"))
+
 # <=============================================================================
 # <=============================================================================
 # <=============================================================================

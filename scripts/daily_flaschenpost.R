@@ -120,7 +120,10 @@ run = \() {
   }
   result$status
 }
-outcome = tryCatch(suppressMessages(suppressWarnings(run())),
+stage = new.env(parent = emptyenv())
+diagnose = \(error) { stage$failed = fp_dy_failure_stage(sys.calls()) }
+outcome = tryCatch(withCallingHandlers(
+  suppressMessages(suppressWarnings(run())), error = diagnose),
   fp_access_blocked = \(e) {
     fp_dy_report_codes(c("access_blocked", paste0("http_", e$code)))
     "incomplete"
@@ -133,6 +136,7 @@ outcome = tryCatch(suppressMessages(suppressWarnings(run())),
     "incomplete"
   }, error = \(e) {
     fp_dy_report_codes("runtime_failure")
+    cat("Failure stage:", stage$failed, "\n")
     "incomplete"
   })
 quit(status = if (outcome == "complete") 0L else 1L)
