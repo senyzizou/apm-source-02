@@ -609,7 +609,7 @@ fp_rm_webdav_base = \(url, user) {
 
 # Credentials come from FP_UKEBOX_* variables only; nothing is stored here.
 # `perform(req, output)` can be replaced to test request building offline.
-fp_rm_http = \(get = Sys.getenv, perform = NULL) {
+fp_rm_http = \(get = Sys.getenv, perform = NULL, wait = Sys.sleep) {
   names = c("FP_UKEBOX_WEBDAV_URL", "FP_UKEBOX_USERNAME",
     "FP_UKEBOX_APP_PASSWORD")
   values = vapply(names, get, "")
@@ -644,7 +644,18 @@ fp_rm_http = \(get = Sys.getenv, perform = NULL) {
       req = httr2::req_headers(req, `If-None-Match` = "*")
     }
     if (!is.null(input)) req = httr2::req_body_file(req, input)
-    status = tryCatch(suppressWarnings(perform(req, output)), error = identity)
+    read = method %in% c("GET", "PROPFIND")
+    temporary = c("curl_error_operation_timedout", "curl_error_recv_error",
+      "curl_error_send_error", "curl_error_couldnt_connect")
+    for (attempt in seq_len(if (read) 3L else 1L)) {
+      status = tryCatch(suppressWarnings(perform(req, output)),
+        error = identity)
+      retryable = if (inherits(status, "error")) {
+        inherits(status, temporary) || inherits(status$parent, temporary)
+      } else isTRUE(status %in% c(502L, 503L, 504L))
+      if (!read || !retryable || attempt == 3L) break
+      wait(attempt * 2)
+    }
     if (inherits(status, "error") || length(status) != 1L || is.na(status)) {
       timeout = inherits(status, "error") &&
         (inherits(status, "curl_error_operation_timedout") ||
