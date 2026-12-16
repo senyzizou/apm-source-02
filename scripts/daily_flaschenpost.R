@@ -66,6 +66,10 @@ if (mode == "--plan") {
 if (!reassess && !fp_dy_authorized(auto, date)) {
   stop("Daily live operation has no active authorization.", call. = F)
 }
+if (Sys.getenv("GITHUB_JOB") == "resume") {
+  stopifnot(Sys.getenv("GITHUB_EVENT_NAME") == "schedule",
+    identical(Sys.getenv("FP_RETRY_DATE"), date))
+}
 
 # <=============================================================================
 # <=============================================================================
@@ -133,6 +137,11 @@ outcome = tryCatch(withCallingHandlers(
   }, fp_remote_error = \(e) {
     fp_dy_report_codes("runtime_failure")
     cat("WebDAV diagnostic:", e$reason, e$method, e$http_status, "\n")
+    output = Sys.getenv("GITHUB_OUTPUT")
+    if (nzchar(output) && Sys.getenv("GITHUB_JOB") == "w36" &&
+        Sys.getenv("GITHUB_EVENT_NAME") == "schedule" &&
+        isTRUE(auto$verify_addresses) && fp_rm_resume_read_failure(e))
+      cat("retry_date=", date, "\n", sep = "", file = output, append = T)
     "incomplete"
   }, error = \(e) {
     fp_dy_report_codes("runtime_failure")

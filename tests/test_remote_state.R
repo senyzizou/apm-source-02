@@ -101,6 +101,12 @@ captured$calls = 0L
 failure = tryCatch(retry("MKCOL_LOCK", remote_file), error = identity)
 check("A lock mutation is never repeated after an ambiguous reply",
   captured$calls == 1L && inherits(failure, "fp_remote_error"))
+check("Only an explicit transient read schedules a future recovery job",
+  fp_rm_resume_read_failure(errorCondition("synthetic 503",
+    class = "fp_remote_error", method = "GET", http_status = 503L)) &&
+    !fp_rm_resume_read_failure(failure) &&
+    !fp_rm_resume_read_failure(errorCondition("synthetic 429",
+      class = "fp_remote_error", method = "GET", http_status = 429L)))
 check("Runtime diagnostics expose only a fixed phase label",
   identical(fp_dy_failure_stage(list(quote(fp_geo_run()),
     quote(fp_geo_bind()), quote(secret_bearing_call()))), "address_bind"))

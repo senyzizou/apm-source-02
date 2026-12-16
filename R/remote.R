@@ -609,6 +609,14 @@ fp_rm_webdav_base = \(url, user) {
 
 # Credentials come from FP_UKEBOX_* variables only; nothing is stored here.
 # `perform(req, output)` can be replaced to test request building offline.
+fp_rm_resume_read_failure = \(error) {
+  inherits(error, "fp_remote_error") &&
+    isTRUE(error$method %in% c("GET", "PROPFIND")) &&
+    (identical(error$reason, "timeout") ||
+      isTRUE(error$http_status %in% c(502L, 503L, 504L)) ||
+      isTRUE(error$retryable))
+}
+
 fp_rm_http = \(get = Sys.getenv, perform = NULL, wait = Sys.sleep) {
   names = c("FP_UKEBOX_WEBDAV_URL", "FP_UKEBOX_USERNAME",
     "FP_UKEBOX_APP_PASSWORD")
@@ -662,7 +670,7 @@ fp_rm_http = \(get = Sys.getenv, perform = NULL, wait = Sys.sleep) {
          inherits(status$parent, "curl_error_operation_timedout"))
       stop(errorCondition("Flaschenpost WebDAV transport failure.",
         class = "fp_remote_error", reason = if (timeout) "timeout" else
-          "transport", method = method))
+          "transport", method = method, retryable = retryable))
     }
     if (!status %in% c(200L, 201L, 204L, 207L, 404L, 405L, 409L, 412L)) {
       stop(errorCondition(paste0("Flaschenpost WebDAV stopped at HTTP ",
