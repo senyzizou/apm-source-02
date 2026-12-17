@@ -80,7 +80,19 @@ fp_rg_warehouse = \(value) {
   suppressWarnings(as.integer(value))
 }
 
-fp_rg_browser = \(pace, work) {
+fp_rg_local_setup = \(phase, operation) {
+  stopifnot(phase %in% c("chrome_launch", "cdp_connection",
+    "cdp_session", "cdp_configuration"))
+  tryCatch(force(operation), error = \(err) {
+    if (inherits(err, c("fp_access_blocked", "fp_address_unconfirmed",
+      "fp_remote_error"))) stop(err)
+    stop(errorCondition("Local browser initialization failed.",
+      phase = phase, class = "fp_browser_start_failure"))
+  })
+}
+
+# This creates a local CDP session only: no retailer navigation is issued.
+fp_rg_local_browser = \(work) {
   fp_rg_assert_browser()
   profile = tempfile("guest_", tmpdir = work)
   stopifnot(dir.create(profile, mode = "0700"))
@@ -97,10 +109,33 @@ fp_rg_browser = \(pace, work) {
     if (!is.null(browser)) tryCatch(browser$close(), error = \(err) NULL)
   }
   ready = F
-  on.exit(if (!ready) close())
-  chrome = chromote::Chrome$new(args = args)
-  browser = chromote::Chromote$new(browser = chrome)
-  page = chromote::ChromoteSession$new(parent = browser)
+  on.exit(if (!ready) tryCatch(close(), error = \(err) {
+    cat("Local browser startup cleanup unconfirmed.\n")
+  }))
+  chrome = fp_rg_local_setup("chrome_launch",
+    chromote::Chrome$new(args = args))
+  browser = fp_rg_local_setup("cdp_connection",
+    chromote::Chromote$new(browser = chrome))
+  page = fp_rg_local_setup("cdp_session",
+    chromote::ChromoteSession$new(parent = browser))
+  fp_rg_local_setup("cdp_configuration", {
+    page$Network$enable()
+    page$Network$setCacheDisabled(cacheDisabled = T)
+    page$Fetch$enable(patterns = list(list(urlPattern = "*",
+      requestStage = "Request")))
+  })
+  ready = T
+  list(page = page, close = close)
+}
+
+fp_rg_browser = \(pace, work) {
+  local = fp_rg_local_browser(work)
+  page = local$page
+  close = local$close
+  ready = F
+  on.exit(if (!ready) tryCatch(close(), error = \(err) {
+    cat("Browser cleanup unconfirmed.\n")
+  }))
   state = new.env(parent = emptyenv())
   state$queue = list()
   state$active = NULL
@@ -112,10 +147,6 @@ fp_rg_browser = \(pace, work) {
   state$failure = NULL
   state$seen = proc.time()[["elapsed"]]
   elapsed = \() proc.time()[["elapsed"]]
-  page$Network$enable()
-  page$Network$setCacheDisabled(cacheDisabled = T)
-  page$Fetch$enable(patterns = list(list(urlPattern = "*",
-    requestStage = "Request")))
   page$Fetch$requestPaused(\(event) {
     req = event$request
     path = substring(req$url, nchar(fp_rg_origin) + 1L)

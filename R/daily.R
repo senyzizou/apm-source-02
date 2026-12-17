@@ -32,6 +32,7 @@ fp_dy_failure_stage = \(calls) {
   stages = c(fp_geo_references = "references",
     fp_rm_with_lock = "writer_lock", fp_rm_restore = "archive_restore",
     fp_geo_put = "archive_publish", fp_geo_bind = "address_bind",
+    fp_rg_open = "address_validation", browser = "browser",
     fp_rg_browser = "browser", fp_geo_finish = "checkpoint",
     fp_geo_site_day = "site", fp_geo_run = "regional_collection")
   names = vapply(calls, \(call) {
@@ -39,6 +40,16 @@ fp_dy_failure_stage = \(calls) {
   }, "")
   matches = intersect(rev(names), names(stages))
   if (length(matches)) unname(stages[[matches[1L]]]) else "startup"
+}
+
+# A local browser failure before retailer navigation can use a fresh runner,
+# but only after explicit confirmation that the writer lock is gone.
+fp_dy_browser_resume = \(error, transport) {
+  inherits(error, "fp_browser_start_failure") &&
+    isTRUE(error$phase %in% c("chrome_launch", "cdp_connection",
+      "cdp_session", "cdp_configuration")) &&
+    tryCatch(identical(transport("PROPFIND", fp_rm_lock_path), 404L),
+      error = \(err) F)
 }
 
 fp_dy_authorized = \(auto, date) {

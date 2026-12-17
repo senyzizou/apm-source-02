@@ -112,6 +112,15 @@ jobs:
       - name: Verify the regional browser runtime
         run: |
           Rscript --vanilla -e 'source("R/regional_session.R"); fp_rg_assert_browser()'
+      - name: Exercise local browser startup without retailer access
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        run: |
+          Rscript --vanilla -e 'source("R/regional_session.R"); local({
+            guest = fp_rg_local_browser(tempdir())
+            on.exit(guest$close())
+            answer = guest$page$Runtime$evaluate(expression = "1+1")
+            stopifnot(answer$result$value == 2)
+          })'
       - name: Probe UKEbox WebDAV
         if: >-
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
