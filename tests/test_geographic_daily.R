@@ -59,8 +59,11 @@ local({
   fake$products = 0L
   fake$change = F
   fake$blocked = F
+  fake$start_failure = F
   fake$now = as.POSIXct("2026-11-25 09:15:00", tz = "UTC")
   browser = \(pace, directory) {
+    if (fake$start_failure)
+      fp_rg_local_setup("chrome_launch", stop("Synthetic local failure."))
     fake$carts = fake$carts + 1L
     cart = paste0("synthetic-", fake$carts)
     request = \(path, cart_id = NULL, payload = NULL) {
@@ -160,5 +163,38 @@ local({
   carts = fake$carts
   stopifnot(inherits(try(run(), silent = T), "try-error"),
     fake$carts == carts)
+  # A local startup failure cannot consume retailer requests or invalidate
+  # previously sealed sites. Only a confirmed free lock permits a resume.
+  fake$now = fake$now + 86400
+  fake$blocked = F
+  stopifnot(run("test-north")$status == "complete")
+  saved = fp_rc_get(remote,
+    fp_geo_receipt_path("2026-11-27", "test-north"))
+  fake$start_failure = T
+  carts = fake$carts
+  products = fake$products
+  failure = tryCatch(run(), fp_browser_start_failure = identity)
+  stopifnot(inherits(failure, "fp_browser_start_failure"),
+    identical(failure$phase, "chrome_launch"),
+    fp_dy_browser_resume(failure, remote),
+    !fp_dy_browser_resume(failure, \(...) 207L),
+    !fp_dy_browser_resume(failure, \(...) 503L),
+    !fp_dy_browser_resume(failure, \(...) stop("Synthetic DAV failure.")),
+    !fp_dy_browser_resume(simpleError("Unexpected error."), remote),
+    fake$carts == carts, fake$products == products,
+    identical(saved, fp_rc_get(remote,
+      fp_geo_receipt_path("2026-11-27", "test-north"))),
+    is.null(fp_rc_get(remote,
+      fp_geo_receipt_path("2026-11-27", "test-south"))))
+  blocked = tryCatch(fp_rg_local_setup("chrome_launch",
+    stop(errorCondition("Synthetic HTTP block.", code = 429L,
+      class = "fp_access_blocked"))), fp_access_blocked = identity)
+  stopifnot(inherits(blocked, "fp_access_blocked"),
+    !fp_dy_browser_resume(blocked, remote))
+  fake$start_failure = F
+  stopifnot(run()$status == "complete", fake$products == products + 1L,
+    identical(saved, fp_rc_get(remote,
+      fp_geo_receipt_path("2026-11-27", "test-north"))))
+  cat("Local browser start recovery and lock safeguards passed.\n")
   cat("Geographic recovery, overlap, drift and access-block tests passed.\n")
 })

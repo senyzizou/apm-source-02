@@ -126,6 +126,13 @@ run = \() {
 }
 stage = new.env(parent = emptyenv())
 diagnose = \(error) { stage$failed = fp_dy_failure_stage(sys.calls()) }
+resume_if = \(eligible) {
+  output = Sys.getenv("GITHUB_OUTPUT")
+  if (nzchar(output) && Sys.getenv("GITHUB_JOB") == "w36" &&
+      Sys.getenv("GITHUB_EVENT_NAME") == "schedule" &&
+      isTRUE(auto$verify_addresses) && isTRUE(eligible))
+    cat("retry_date=", date, "\n", sep = "", file = output, append = T)
+}
 outcome = tryCatch(withCallingHandlers(
   suppressMessages(suppressWarnings(run())), error = diagnose),
   fp_access_blocked = \(e) {
@@ -137,11 +144,12 @@ outcome = tryCatch(withCallingHandlers(
   }, fp_remote_error = \(e) {
     fp_dy_report_codes("runtime_failure")
     cat("WebDAV diagnostic:", e$reason, e$method, e$http_status, "\n")
-    output = Sys.getenv("GITHUB_OUTPUT")
-    if (nzchar(output) && Sys.getenv("GITHUB_JOB") == "w36" &&
-        Sys.getenv("GITHUB_EVENT_NAME") == "schedule" &&
-        isTRUE(auto$verify_addresses) && fp_rm_resume_read_failure(e))
-      cat("retry_date=", date, "\n", sep = "", file = output, append = T)
+    resume_if(fp_rm_resume_read_failure(e))
+    "incomplete"
+  }, fp_browser_start_failure = \(e) {
+    fp_dy_report_codes("runtime_failure")
+    cat("Local browser startup:", e$phase, "\n")
+    resume_if(fp_dy_browser_resume(e, fp_rm_http()))
     "incomplete"
   }, error = \(e) {
     fp_dy_report_codes("runtime_failure")
