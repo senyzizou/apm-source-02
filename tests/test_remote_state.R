@@ -727,3 +727,64 @@ err = tryCatch(fp_rm_with_lock(fixture$request, \() {
 stopifnot(inherits(err, "fp_remote_error"), err$reason == "lock_metadata",
   fixture$state$present, fixture$state$deletes == 0L)
 cat("Writer ownership and non-destructive failure diagnostics passed.\n")
+
+
+# Reconcile a lost immutable creation response before a bounded retry.
+local({
+  bytes = charToRaw("synthetic immutable record")
+  file = tempfile("immutable_")
+  on.exit(unlink(file))
+  writeBin(bytes, file)
+  path = paste0(fp_rm_base, "/synthetic-record.rds")
+  fixture = \(fault) {
+    state = new.env()
+    state$bytes = NULL
+    state$puts = 0L
+    state$reads = 0L
+    state$sequence = character()
+    transport = \(method, path, input = NULL, output = NULL) {
+      state$sequence = c(state$sequence, method)
+      if (method == "GET") {
+        state$reads = state$reads + 1L
+        if (fault == "read_failed") stop("Synthetic read failure.")
+        if (is.null(state$bytes)) return(404L)
+        writeBin(state$bytes, output)
+        return(200L)
+      }
+      stopifnot(method == "PUT_NEW")
+      state$puts = state$puts + 1L
+      if (state$puts == 1L || fault == "persistent") {
+        if (fault == "stored") state$bytes = readBin(input, "raw", 1e4)
+        if (fault == "conflict") state$bytes = charToRaw("different record")
+        stop(errorCondition("Synthetic DAV write failure.",
+          class = "fp_remote_error", method = method, reason = "http",
+          http_status = if (fault == "forbidden") 403L else 503L))
+      }
+      stopifnot(is.null(state$bytes))
+      state$bytes = readBin(input, "raw", 1e4)
+      201L
+    }
+    list(transport = transport, state = state)
+  }
+  put = \(fixture, target = path) fp_rm_put_immutable(
+    fixture$transport, file, target, check_existing = F,
+    wait = \(seconds) invisible(NULL))
+  f = fixture("absent")
+  stopifnot(identical(put(f), "created"), identical(f$state$bytes, bytes),
+    identical(f$state$sequence, c("PUT_NEW", "GET", "PUT_NEW", "GET")))
+  f = fixture("stored")
+  stopifnot(identical(put(f), "already_present"),
+    identical(f$state$bytes, bytes), f$state$puts == 1L)
+  for (fault in c("conflict", "read_failed", "forbidden")) {
+    f = fixture(fault)
+    stopifnot(inherits(try(put(f), silent = T), "try-error"),
+      f$state$puts == 1L)
+  }
+  f = fixture("persistent")
+  stopifnot(inherits(try(put(f), silent = T), "try-error"),
+    f$state$puts == 2L)
+  f = fixture("absent")
+  stopifnot(inherits(try(put(f, fp_rm_lock_info_path), silent = T),
+    "try-error"), f$state$puts == 1L, f$state$reads == 0L)
+  cat("Immutable write recovery and lock exclusion checks passed.\n")
+})
