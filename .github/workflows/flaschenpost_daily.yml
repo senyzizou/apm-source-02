@@ -44,11 +44,15 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: >-
-    ${{ (github.event_name == 'push' || github.event_name == 'pull_request')
-    && format('flaschenpost-ci-{0}', github.run_id) || 'flaschenpost-daily' }}
+    ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+    startsWith(github.event.head_commit.message, '[fp-recover-w45-20261218]'))
+    && 'flaschenpost-daily' ||
+    ((github.event_name == 'push' || github.event_name == 'pull_request')
+    && format('flaschenpost-ci-{0}', github.run_id) || 'flaschenpost-daily') }}
   cancel-in-progress: false
 
 jobs:
@@ -121,6 +125,29 @@ jobs:
             answer = guest$page$Runtime$evaluate(expression = "1+1")
             stopifnot(answer$result$value == 2)
           })'
+      - name: One-time same-day recovery of W45
+        if: >-
+          github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+          github.run_attempt == 1 &&
+          startsWith(github.event.head_commit.message, '[fp-recover-w45-20261218]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FP_W45_ONE_TIME_AUTHORIZED: 'true'
+          FP_LIVE_ENABLED: ${{ vars.FP_LIVE_ENABLED }}
+          FP_VALID_FROM: ${{ vars.FP_VALID_FROM }}
+          FP_VALID_UNTIL: ${{ vars.FP_VALID_UNTIL }}
+          FP_REGIONAL_ENABLED: ${{ vars.FP_REGIONAL_ENABLED }}
+          FP_REGIONAL_SITES: ${{ secrets.FP_REGIONAL_SITES }}
+          FP_UKEBOX_WEBDAV_URL: ${{ secrets.FP_UKEBOX_WEBDAV_URL }}
+          FP_UKEBOX_USERNAME: ${{ secrets.FP_UKEBOX_USERNAME }}
+          FP_UKEBOX_APP_PASSWORD: ${{ secrets.FP_UKEBOX_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "$(TZ=Europe/Berlin date +%F)" = '2026-12-18'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50265080006" --jq '[.status,.conclusion,.run_attempt,.head_sha] | @tsv')" = "$(printf 'completed\tfailure\t2\t8d48d2e49721630f90f45608195e077c0ebba07f')"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50305241318" --jq '[.status,.conclusion,.head_sha] | @tsv')" = "$(printf 'completed\tsuccess\tf79b789da5ab17972f8d3c0956f68119da82f67e')"
+          unset GH_TOKEN
+          Rscript --vanilla scripts/recover_w45_20261218.R
       - name: Probe UKEbox WebDAV
         if: >-
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
