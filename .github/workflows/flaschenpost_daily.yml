@@ -109,6 +109,136 @@ jobs:
               ;;
           esac
           Rscript --vanilla scripts/daily_flaschenpost.R --plan
+      - name: Read-only retained site journal diagnosis
+        if: github.event_name == 'push' && github.ref == 'refs/heads/diagnose/fp-20261218-retained-journal'
+        env:
+          FP_LIVE_ENABLED: ${{ vars.FP_LIVE_ENABLED }}
+          FP_VALID_FROM: ${{ vars.FP_VALID_FROM }}
+          FP_VALID_UNTIL: ${{ vars.FP_VALID_UNTIL }}
+          FP_REGIONAL_SITES: ${{ secrets.FP_REGIONAL_SITES }}
+          FP_UKEBOX_WEBDAV_URL: ${{ secrets.FP_UKEBOX_WEBDAV_URL }}
+          FP_UKEBOX_USERNAME: ${{ secrets.FP_UKEBOX_USERNAME }}
+          FP_UKEBOX_APP_PASSWORD: ${{ secrets.FP_UKEBOX_APP_PASSWORD }}
+        run: |
+          Rscript --vanilla - <<'RS'
+          source("scripts/bootstrap.R")
+          root = normalizePath(".")
+          cfg = load_regional(root)
+          fp = fp_load_preparation(root)
+          mw = rp_mw_load(root)
+          auto = fp_dy_config(root)
+          date = "2026-12-18"
+          stopifnot(identical(fp_dy_today(auto), date))
+          sites = fp_geo_references(as.integer(unlist(auto$warehouse_order)))
+          remote = fp_rm_http()
+          read = \(method, path, input = NULL, output = NULL) {
+            stopifnot(method %in% c("GET", "PROPFIND"), is.null(input))
+            remote(method, path, output = output)
+          }
+          run = \() {
+            lock = read("PROPFIND", fp_rm_lock_path)
+            cat("Writer lock HTTP:", lock, "\n")
+            stopifnot(identical(lock, 404L))
+            block = fp_rc_get(read, paste0(fp_geo_base, "/access/", date, ".rds"))
+            cat("Day access block:", !is.null(block), "\n")
+            rows = lapply(sites$site_id, \(id) fp_rc_get(read,
+              fp_geo_receipt_path(date, id)))
+            verified = vapply(rows, \(x) identical(x$status, "verified"), T)
+            cat("Verified site receipts:", sum(verified), "of", nrow(sites), "\n")
+            work = tempfile("diagnostic_", tmpdir = root)
+            stopifnot(dir.create(work, mode = "0700"))
+            on.exit(unlink(work, recursive = T))
+            for (i in which(!verified)) {
+              site = sites[i, , drop = F]
+              cat("Missing historical warehouse:", site$historical_warehouse_id, "\n")
+              path = paste0(fp_geo_base, "/attempts/", date, "/", site$site_id)
+              issued = grep("^a[0-9]{2}[.]rds$", fp_rm_children(read, path),
+                value = T)
+              cat("Site attempts:", length(issued), "\n")
+              claim = fp_rc_get(read, paste0(fp_geo_base, "/claims/", date, "/",
+                site$site_id, ".rds"))
+              if (is.null(claim)) {
+                cat("No warehouse claim.\n")
+                next
+              }
+              fp_geo_check_reference(claim$site, site)
+              wid = claim$warehouse_id
+              cat("Claimed warehouse:", wid, "\n")
+              dest = if (identical(claim$archive, "site"))
+                fp_geo_series(read, site$site_id) else read
+              dir = sprintf("%s/runs/%s/w%d", fp_rm_base, date, wid)
+              attempts = grep("^a[0-9]{2}$", fp_rm_children(dest, dir), value = T)
+              cat("Warehouse attempts:", length(attempts), "\n")
+              for (name in attempts) {
+                attempt = paste0(dir, "/", name)
+                rejected = fp_rc_get(dest, paste0(attempt, "/rejected.rds"))
+                started = fp_rc_get(dest, paste0(attempt, "/started.rds"))
+                proof = fp_rc_get(dest, paste0(attempt, "/warehouse.rds"))
+                access = fp_rc_get(dest, paste0(attempt, "/access_block.rds"))
+                raw = fp_rm_children(dest, paste0(attempt, "/responses"))
+                checkpoints = grep("^capture_[0-9a-f]{64}[.]rds$",
+                  fp_rm_children(dest, attempt), value = T)
+                cat("Attempt", name, "| responses:", length(raw),
+                  "| checkpoints:", length(checkpoints),
+                  "| started:", !is.null(started),
+                  "| warehouse proof:", !is.null(proof),
+                  "| access block:", !is.null(access), "\n")
+                if (!is.null(rejected)) {
+                  fp_dy_report_codes(unlist(rejected, use.names = F))
+                  next
+                }
+                if (!is.null(access) || is.null(started) || is.null(proof)) next
+                if (length(checkpoints)) {
+                  cat("Sealed checkpoint candidate present.\n")
+                  next
+                }
+                if (!identical(started$revision,
+                    "8d48d2e49721630f90f45608195e077c0ebba07f")) {
+                  cat("Capture revision differs; no replay.\n")
+                  next
+                }
+                stopifnot(identical(proof$warehouse_id, as.integer(wid)),
+                  identical(proof$date, date))
+                store = tempfile("store_", tmpdir = work)
+                fp_rm_restore(dest, store)
+                if (!is.null(fp_vs_find_commit(store, date, wid))) {
+                  cat("Existing local restore commit present.\n")
+                  next
+                }
+                release = fp_geo_reassign(mw, cfg, site$historical_warehouse_id, wid)
+                auth = auto
+                auth$warehouse_order = list(wid)
+                wids = unique(vapply(fp_vs_history(store),
+                  \(m) as.integer(m$warehouse_id), 1L))
+                rel = fp_dy_release(release$mw, auth, wid, date, date, wids)
+                stopifnot(rel$ok)
+                index = match(wid, rp_mw_ids(rel$mw))
+                n = rel$mw$warehouses[[index]]$independent_sessions
+                rel$mw$warehouses[[index]]$independent_sessions = n + 1L
+                release$cfg$live_authorized = T
+                release$cfg$terms_cleared = T
+                ctx = fp_rc_capture(dest, attempt, started$time, proof = proof)
+                out = tempfile("capture_", tmpdir = work)
+                stopifnot(dir.create(out, mode = "0700"))
+                replay = tryCatch(suppressMessages(suppressWarnings(
+                  fp_lr_run_warehouse(root, fp, rel$mw, release$cfg, wid, date,
+                    store, out, transport = ctx$request, clock = ctx$clock,
+                    sleep = \(seconds) invisible(NULL),
+                    run_id = paste0("run_w", wid, "_", date, "_", name)))),
+                  fp_capture_incomplete = \(e) list(status = "interrupted_collection"),
+                  error = \(e) list(status = "runtime_failure"))
+                cat("Offline replay outcome:", replay$status, "\n")
+                if (!identical(replay$status, "committed"))
+                  fp_dy_report_codes(c(replay$status, replay$failed, replay$blocking))
+              }
+            }
+            cat("Diagnostic complete. No retailer requests or remote writes.\n")
+          }
+          tryCatch(suppressWarnings(suppressMessages(run())), error = \(e) {
+            cat("Read-only diagnostic could not complete.\n")
+            quit(status = 1L)
+          })
+          RS
       - name: Verify the regional browser runtime
         run: |
           Rscript --vanilla -e 'source("R/regional_session.R"); fp_rg_assert_browser()'
