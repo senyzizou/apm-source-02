@@ -110,6 +110,8 @@ run = \() {
     sites = fp_geo_references(ids)
     result = fp_geo_run(root, fp, mw, cfg, auto, sites, work,
       fp_rm_http(), only = site_only)
+    cat("Regional verified sites:", result$summary$collected, "of",
+      result$summary$planned, "\n")
     cat("Regional collection status:", result$status, "\n")
     return(result$status)
   }

@@ -86,6 +86,15 @@ fp_geo_prior = \(transport, date, site) {
 # 2) SITE-DAY COLLECTION UNDER THE STANDARD WRITER LOCK
 # <-----------------------------------------------------------------------------
 
+# Fresh evidence is required for disagreements between retailer list reads.
+# Do not promote mixed or other validation failures to eligible retries.
+fp_geo_retryable_validation = \(result) {
+  allowed = c("list_unstable_between_fetches", "sku_conflict_between_lists")
+  identical(result$status, "blocked_collector") &&
+    !length(result$failed) && is.character(result$blocking) &&
+    length(result$blocking) > 0L && all(result$blocking %in% allowed)
+}
+
 fp_geo_site_day = \(root, fp, mw, cfg, auto, site, date, transport, work,
   pace, register, browser, clock, capture_run) {
   id = site$site_id
@@ -170,11 +179,15 @@ fp_geo_site_day = \(root, fp, mw, cfg, auto, site, date, transport, work,
     attr(request, "close") = NULL
     request
   }
+  retry = new.env(parent = emptyenv())
+  retry$eligible = F
   guarded = \(..., sleep) {
     result = capture_run(..., sleep = sleep)
-    if (identical(sleep, Sys.sleep) &&
-        result$status %in% c("committed", "already_committed")) {
-      attr(bound$request, "verify")()
+    if (identical(sleep, Sys.sleep)) {
+      retry$eligible = fp_geo_retryable_validation(result)
+      if (result$status %in% c("committed", "already_committed")) {
+        attr(bound$request, "verify")()
+      }
     }
     result
   }
@@ -182,7 +195,11 @@ fp_geo_site_day = \(root, fp, mw, cfg, auto, site, date, transport, work,
     destination, now = clock(), clock = clock, address_factory = factory,
     capture_run = guarded, only = actual, current_only = T,
     with_lock = \(transport, work) work())
-  if (!identical(result$status, "complete")) return(NULL)
+  if (!identical(result$status, "complete")) {
+    if (retry$eligible && length(issued) + 1L < cap)
+      return(structure(list(), class = "fp_geo_retryable_site"))
+    return(NULL)
+  }
   fp_geo_finish(transport, destination, store, site, date, claim,
     receipt_path, root)
 }
@@ -225,17 +242,32 @@ fp_geo_run = \(root, fp, mw, cfg, auto, sites, work, transport, only = NULL,
       stop("A retailer access block is recorded for this day.")
     }
     done = character()
-    for (i in seq_len(nrow(sites))) {
+    retry = integer()
+    selected = if (is.null(only)) seq_len(nrow(sites)) else
+      which(sites$site_id == only)
+    collect = \(i) {
       stopifnot(identical(fp_dy_today(auto, clock()), date))
       site = sites[i, , drop = F]
-      if (!is.null(only) && site$site_id != only) next
-      verified = tryCatch(fp_geo_site_day(root, fp, mw, cfg, auto, site, date,
+      tryCatch(fp_geo_site_day(root, fp, mw, cfg, auto, site, date,
         archive, work, pace, register, browser, clock, capture_run),
         fp_access_blocked = \(e) {
           fp_geo_put(archive, block, list(date = date, http_status = e$code))
           stop(e)
         })
-      if (!is.null(verified)) done = c(done, site$site_id)
+    }
+    for (i in selected) {
+      verified = collect(i)
+      if (inherits(verified, "fp_geo_retryable_site")) {
+        retry = c(retry, i)
+      } else if (!is.null(verified)) done = c(done, sites$site_id[i])
+    }
+    # Finish all other sites first. One fresh capture per eligible site,
+    # subject to both existing attempt caps and the same retailer pacing.
+    if (length(retry)) cat("Retrying unstable list sites:", length(retry), "\n")
+    for (i in retry) {
+      verified = collect(i)
+      if (!is.null(verified) && !inherits(verified, "fp_geo_retryable_site"))
+        done = c(done, sites$site_id[i])
     }
     rows = lapply(sites$site_id, \(id) fp_rc_get(archive,
       fp_geo_receipt_path(date, id)))

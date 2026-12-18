@@ -60,6 +60,7 @@ local({
   fake$change = F
   fake$blocked = F
   fake$start_failure = F
+  fake$blockers = list()
   fake$now = as.POSIXct("2026-11-25 09:15:00", tz = "UTC")
   browser = \(pace, directory) {
     if (fake$start_failure)
@@ -97,6 +98,12 @@ local({
     stopifnot(answer$status == 200L, dir.create(raw))
     file = file.path(raw, "0001_category.json")
     writeBin(charToRaw(answer$body), file)
+    if (identical(sleep, Sys.sleep) && length(fake$blockers)) {
+      blocking = fake$blockers[[1L]]
+      fake$blockers = fake$blockers[-1L]
+      if (length(blocking))
+        return(list(status = "blocked_collector", blocking = blocking))
+    }
     list(status = put_day(store, date, run_id, wid = wid), raw_dir = raw,
       calls = data.frame(seq = 1L, sha256 = fp_vs_hash(file),
         at = format(clock(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")))
@@ -196,5 +203,55 @@ local({
     identical(saved, fp_rc_get(remote,
       fp_geo_receipt_path("2026-11-27", "test-north"))))
   cat("Local browser start recovery and lock safeguards passed.\n")
+
+  # Reject inconsistent lists, preserve the rejected raw evidence, then
+  # capture only the failed site again after the other site is complete.
+  transient = "list_unstable_between_fetches"
+  conflict = "sku_conflict_between_lists"
+  other = "detail_missing_for_key"
+  result = \(blocking, status = "blocked_collector", failed = NULL)
+    list(status = status, blocking = blocking, failed = failed)
+  stopifnot(fp_geo_retryable_validation(result(transient)),
+    fp_geo_retryable_validation(result(conflict)),
+    !fp_geo_retryable_validation(result(c(transient, other))),
+    !fp_geo_retryable_validation(result(other)),
+    !fp_geo_retryable_validation(result(transient, "blocked_privacy")),
+    !fp_geo_retryable_validation(result(transient, failed = other)))
+  fake$now = fake$now + 86400
+  fake$blockers = list(transient, character())
+  products = fake$products
+  recovered = run()
+  stopifnot(recovered$status == "complete", recovered$summary$collected == 2L,
+    fake$products == products + 3L)
+  north_attempts = paste0(fp_rm_base, "/runs/2026-11-28/w42/a01")
+  rejection = fp_rc_get(remote, paste0(north_attempts, "/rejected.rds"))
+  stopifnot(identical(rejection$status, "blocked_collector"),
+    transient %in% rejection$checks,
+    !is.null(fp_rc_get(remote, paste0(north_attempts, "/responses/0001.rds"))),
+    length(fp_rm_children(remote, paste0(fp_geo_base,
+      "/attempts/2026-11-28/test-south"))) == 1L)
+  stopifnot(run()$status == "complete", fake$products == products + 3L,
+    identical(rejection, fp_rc_get(remote,
+      paste0(north_attempts, "/rejected.rds"))))
+
+  # A persistent conflict remains incomplete; the attempt cap is binding.
+  fake$now = fake$now + 86400
+  fake$blockers = list(conflict, conflict)
+  products = fake$products
+  persistent = run("test-north")
+  stopifnot(persistent$status == "incomplete",
+    fake$products == products + 2L,
+    is.null(fp_rc_get(remote,
+      fp_geo_receipt_path("2026-11-29", "test-north"))))
+  stopifnot(run("test-north")$status == "incomplete",
+    fake$products == products + 2L)
+
+  # A mixed validation error is not automatically retried.
+  fake$now = fake$now + 86400
+  fake$blockers = list(c(transient, other))
+  products = fake$products
+  stopifnot(run("test-north")$status == "incomplete",
+    fake$products == products + 1L)
+  cat("Bounded site retry for unstable list evidence passed.\n")
   cat("Geographic recovery, overlap, drift and access-block tests passed.\n")
 })
