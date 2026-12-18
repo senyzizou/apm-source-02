@@ -51,24 +51,39 @@ fp_rm_get = \(transport, path, output) {
 }
 
 # Creates the object if absent, verifies it byte for byte, never overwrites.
-fp_rm_put_immutable = \(transport, local, remote, check_existing = T) {
+fp_rm_put_immutable = \(transport, local, remote, check_existing = T,
+  wait = Sys.sleep) {
   expected = fp_vs_hash(local)
   scratch = tempfile("fp_rm_read_")
   on.exit(unlink(scratch), add = T)
-  if (check_existing && fp_rm_get(transport, remote, scratch)) {
+  same = \() {
+    if (!fp_rm_get(transport, remote, scratch)) return(F)
     if (!identical(fp_vs_hash(scratch), expected)) {
       stop("Remote object conflicts with local file: ", remote, call. = F)
     }
-    return(invisible("already_present"))
+    T
   }
-  status = transport("PUT_NEW", fp_rm_path(remote), input = local)
+  if (check_existing && same()) return(invisible("already_present"))
+  # PUT_NEW is conditional on absence. Reconcile uncertain outcomes with an
+  # authenticated read and retry only if absent, never overwriting an object.
+  # Writer lock operations and their metadata retain the original behavior.
+  for (attempt in seq_len(2L)) {
+    status = tryCatch(transport("PUT_NEW", fp_rm_path(remote), input = local),
+      fp_remote_error = identity)
+    if (!inherits(status, "fp_remote_error")) break
+    temporary = identical(status$method, "PUT_NEW") &&
+      (identical(status$reason, "timeout") ||
+       isTRUE(status$http_status %in% c(502L, 503L, 504L)) ||
+       isTRUE(status$retryable))
+    if (!temporary || grepl("(^|/)writer_lock(/|$)", remote)) stop(status)
+    if (same()) return(invisible("already_present"))
+    if (attempt == 2L) stop(status)
+    wait(2)
+  }
   if (!status %in% c(201L, 204L, 412L)) {
     stop("Remote create failed (HTTP ", status, "): ", remote, call. = F)
   }
-  if (!fp_rm_get(transport, remote, scratch) ||
-      !identical(fp_vs_hash(scratch), expected)) {
-    stop("Remote verification failed: ", remote, call. = F)
-  }
+  if (!same()) stop("Remote verification failed: ", remote, call. = F)
   invisible("created")
 }
 
