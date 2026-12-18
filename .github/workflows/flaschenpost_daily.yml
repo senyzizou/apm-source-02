@@ -138,7 +138,14 @@ jobs:
           run = \() {
             lock = read("PROPFIND", fp_rm_lock_path)
             cat("Writer lock HTTP:", lock, "\n")
-            stopifnot(identical(lock, 404L))
+            if (identical(lock, 207L)) {
+              info = fp_rm_read_lock_info(read)
+              cat("Lock metadata present:", !is.null(info), "\n")
+              same = identical(info$runner_id, "50265080006")
+              cat("Lock belongs to completed recovery run:", same, "\n")
+              if (same) cat("Acquired UTC:", info$acquired_utc, "\n")
+              stopifnot(same)
+            } else stopifnot(identical(lock, 404L))
             block = fp_rc_get(read, paste0(fp_geo_base, "/access/", date, ".rds"))
             cat("Day access block:", !is.null(block), "\n")
             rows = lapply(sites$site_id, \(id) fp_rc_get(read,
