@@ -108,8 +108,18 @@ run = \() {
   if (isTRUE(auto$verify_addresses)) {
     ids = as.integer(unlist(auto$warehouse_order))
     sites = fp_geo_references(ids)
+    # Do not open a retailer session until the archive is reachable.
+    # Automatic orphan recovery is restricted to the canonical production
+    # workflow, with read-only Actions metadata and verified lock ownership.
+    probe = fp_rm_http(delays = numeric(), timeout = 20)
+    fp_rm_wait_ready(probe)
+    remote = fp_rm_http()
+    if (nzchar(Sys.getenv("GH_TOKEN"))) {
+      fp_rm_recover_known_lock(remote, fp_rm_github_owner_inactive)
+      Sys.unsetenv("GH_TOKEN")
+    }
     result = fp_geo_run(root, fp, mw, cfg, auto, sites, work,
-      fp_rm_http(), only = site_only)
+      remote, only = site_only)
     cat("Regional verified sites:", result$summary$collected, "of",
       result$summary$planned, "\n")
     cat("Regional collection status:", result$status, "\n")

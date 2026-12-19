@@ -94,19 +94,30 @@ retry = fp_rm_http(get = \(key) unname(dav_settings[key]),
     200L
   }, wait = \(delay) { captured$waits = c(captured$waits, delay) })
 remote_file = paste0(fp_rm_base, "/synthetic")
-check("Only bounded reads retry temporary WebDAV replies",
+check("Bounded reads retry temporary WebDAV replies",
   retry("GET", remote_file) == 200L && captured$calls == 3L &&
     identical(captured$waits, c(2, 4)))
 captured$calls = 0L
 failure = tryCatch(retry("MKCOL_LOCK", remote_file), error = identity)
 check("A lock mutation is never repeated after an ambiguous reply",
   captured$calls == 1L && inherits(failure, "fp_remote_error"))
-check("Only an explicit transient read schedules a future recovery job",
+check("Only transient reads and ordinary MKCOL schedule recovery",
   fp_rm_resume_read_failure(errorCondition("synthetic 503",
     class = "fp_remote_error", method = "GET", http_status = 503L)) &&
+    fp_rm_resume_read_failure(errorCondition("synthetic MKCOL 503",
+      class = "fp_remote_error", method = "MKCOL", http_status = 503L)) &&
     !fp_rm_resume_read_failure(failure) &&
     !fp_rm_resume_read_failure(errorCondition("synthetic 429",
       class = "fp_remote_error", method = "GET", http_status = 429L)))
+captured$calls = 0L
+captured$waits = numeric()
+check("Idempotent directory creation retries without retrying lock creation",
+  retry("MKCOL", remote_file) == 200L && captured$calls == 3L &&
+    identical(captured$waits, c(2, 4)))
+captured$calls = 0L
+failure = tryCatch(retry("MKCOL", fp_rm_lock_path), error = identity)
+check("Even ordinary MKCOL must never repeat at a writer lock path",
+  captured$calls == 1L && inherits(failure, "fp_remote_error"))
 check("Runtime diagnostics expose only a fixed phase label",
   identical(fp_dy_failure_stage(list(quote(fp_geo_run()),
     quote(fp_geo_bind()), quote(secret_bearing_call()))), "address_bind"))
@@ -787,4 +798,114 @@ local({
   stopifnot(inherits(try(put(f, fp_rm_lock_info_path), silent = T),
     "try-error"), f$state$puts == 1L, f$state$reads == 0L)
   cat("Immutable write recovery and lock exclusion checks passed.\n")
+})
+
+
+# No retailer activity or write mutation while storage is unavailable.
+local({
+  state = new.env()
+  state$waits = numeric()
+  state$calls = 0L
+  transport = \(method, path, input = NULL, output = NULL) {
+    stopifnot(method == "GET", identical(path,
+      paste0(fp_rm_base, "/schema.json")))
+    state$calls = state$calls + 1L
+    if (state$calls < 3L) stop(errorCondition("Synthetic outage.",
+      class = "fp_remote_error", method = "GET", http_status = 503L))
+    200L
+  }
+  stopifnot(isTRUE(fp_rm_wait_ready(transport,
+    wait = \(seconds) { state$waits = c(state$waits, seconds) })),
+    state$calls == 3L, identical(state$waits, c(30, 60)))
+  for (status in c(401L, 403L, 429L)) {
+    state$calls = 0L
+    failed = tryCatch(fp_rm_wait_ready(\(...) {
+      state$calls = state$calls + 1L
+      stop(errorCondition("Synthetic definitive error.",
+        class = "fp_remote_error", method = "GET", http_status = status))
+    }, wait = \(seconds) stop("Unexpected wait")), error = identity)
+    stopifnot(inherits(failed, "fp_remote_error"), state$calls == 1L)
+  }
+  state$calls = 0L
+  failed = tryCatch(fp_rm_wait_ready(\(...) {
+    state$calls = state$calls + 1L
+    stop(errorCondition("Synthetic persistent outage.",
+      class = "fp_remote_error", method = "GET", http_status = 503L))
+  }, wait = \(seconds) NULL, delays = c(1, 2)), error = identity)
+  stopifnot(inherits(failed, "fp_remote_error"), state$calls == 3L)
+  cat("Bounded authenticated storage readiness checks passed.\n")
+})
+
+# No elapsed-time-only takeover: owner must match the canonical terminal run,
+# or be the primary job of the same scheduled attempt before resume.
+local({
+  vars = c(GITHUB_REPOSITORY = "senyzizou/apm-source-02",
+    GITHUB_REPOSITORY_ID = "1471658501", GITHUB_REF = "refs/heads/main",
+    GITHUB_EVENT_NAME = "schedule", GITHUB_JOB = "w36",
+    GITHUB_RUN_ID = "222", GITHUB_RUN_ATTEMPT = "1")
+  get = \(key) unname(vars[key])
+  info = list(runner_id = "111", acquired_utc = "2026-12-19T09:30:00Z",
+    hostname = "synthetic")
+  run = list(id = 111, workflow_id = 430218286, repository = list(id =
+    1471658501), head_branch = "main", status = "completed",
+    created_at = "2026-12-19T09:15:00Z", updated_at = "2026-12-19T10:00:00Z",
+    run_attempt = 1, event = "schedule")
+  job = list(name = "w36", status = "completed", conclusion = "success",
+    started_at = "2026-12-19T09:20:00Z", completed_at = "2026-12-19T09:55:00Z")
+  api = \(path) {
+    if (endsWith(path, "jobs?per_page=100")) return(list(jobs = list(job)))
+    run
+  }
+  prove = \() fp_rm_github_owner_inactive(info, get, api)
+  stopifnot(prove())
+  run$status = "in_progress"
+  stopifnot(!prove())
+  run$status = "completed"
+  run$head_branch = "other"
+  stopifnot(!prove())
+  run$head_branch = "main"
+  run$updated_at = "2026-12-19T09:00:00Z"
+  stopifnot(!prove())
+  run$updated_at = "2026-12-19T10:00:00Z"
+  vars["GITHUB_RUN_ID"] = "111"
+  stopifnot(!prove())
+  vars["GITHUB_JOB"] = "resume"
+  run$status = "in_progress"
+  stopifnot(prove())
+  job$status = "in_progress"
+  stopifnot(!prove())
+  job$status = "completed"
+  job$completed_at = "2026-12-19T09:25:00Z"
+  stopifnot(!prove())
+  info$runner_id = "local_123"
+  stopifnot(!prove())
+  vars["GITHUB_RUN_ID"] = "222"
+  info$runner_id = "111"
+  vars["GITHUB_REF"] = "refs/heads/test"
+  stopifnot(!prove())
+  fixture = lock_fixture()
+  stopifnot(identical(fixture$request("MKCOL_LOCK", fp_rm_lock_path), 201L))
+  record = tempfile("synthetic_owner_")
+  on.exit(unlink(record))
+  jsonlite::write_json(info, record, auto_unbox = T)
+  stopifnot(identical(fixture$request("PUT_NEW", fp_rm_lock_info_path,
+    input = record), 201L))
+  stopifnot(inherits(try(fp_rm_recover_known_lock(fixture$request,
+    \(owner) F), silent = T), "try-error"), fixture$state$deletes == 0L)
+  # Changed metadata between proof and deletion must stop.
+  stopifnot(inherits(try(fp_rm_recover_known_lock(fixture$request,
+    \(owner) {
+      changed = owner
+      changed$runner_id = "333"
+      jsonlite::write_json(changed, record, auto_unbox = T)
+      fixture$request("PUT_NEW", fp_rm_lock_info_path, input = record)
+      T
+    }), silent = T), "try-error"), fixture$state$deletes == 0L)
+  jsonlite::write_json(info, record, auto_unbox = T)
+  fixture$request("PUT_NEW", fp_rm_lock_info_path, input = record)
+  stopifnot(isTRUE(fp_rm_recover_known_lock(fixture$request,
+    \(owner) identical(owner, info))), fixture$state$deletes == 1L,
+    !fixture$state$present,
+    identical(fp_rm_recover_known_lock(fixture$request, \(owner) F), F))
+  cat("Verified terminal-run handoff and unsafe-lock exclusion passed.\n")
 })

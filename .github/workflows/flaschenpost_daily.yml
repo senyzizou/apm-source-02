@@ -182,6 +182,7 @@ jobs:
           (github.event_name == 'schedule' ||
           (github.event_name == 'workflow_dispatch' && inputs.mode == 'collect'))
         env:
+          GH_TOKEN: ${{ github.token }}
           FP_LIVE_ENABLED: ${{ vars.FP_LIVE_ENABLED }}
           FP_VALID_FROM: ${{ vars.FP_VALID_FROM }}
           FP_VALID_UNTIL: ${{ vars.FP_VALID_UNTIL }}
