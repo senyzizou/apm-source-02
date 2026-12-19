@@ -624,15 +624,127 @@ fp_rm_webdav_base = \(url, user) {
 
 # Credentials come from FP_UKEBOX_* variables only; nothing is stored here.
 # `perform(req, output)` can be replaced to test request building offline.
-fp_rm_resume_read_failure = \(error) {
+fp_rm_temporary = \(error) {
   inherits(error, "fp_remote_error") &&
-    isTRUE(error$method %in% c("GET", "PROPFIND")) &&
     (identical(error$reason, "timeout") ||
       isTRUE(error$http_status %in% c(502L, 503L, 504L)) ||
       isTRUE(error$retryable))
 }
 
-fp_rm_http = \(get = Sys.getenv, perform = NULL, wait = Sys.sleep) {
+# A normal MKCOL is idempotent. Explicit lock methods and lock metadata
+# must never be treated like an ordinary directory creation.
+fp_rm_resume_read_failure = \(error) {
+  fp_rm_temporary(error) &&
+    isTRUE(error$method %in% c("GET", "PROPFIND", "MKCOL"))
+}
+
+# Wait only on authenticated archive reads before a writer is acquired or
+# a retailer session is opened. Permanent errors and absent schema stop.
+fp_rm_wait_ready = \(transport, wait = Sys.sleep,
+  delays = c(30, 60, 120, 240)) {
+  scratch = tempfile("fp_storage_ready_")
+  on.exit(unlink(scratch), add = T)
+  for (i in seq_len(length(delays) + 1L)) {
+    result = tryCatch(fp_rm_get(transport,
+      paste0(fp_rm_base, "/schema.json"), scratch),
+      fp_remote_error = identity)
+    if (identical(result, T)) return(invisible(T))
+    if (!fp_rm_resume_read_failure(result) ||
+        i > length(delays)) {
+      if (inherits(result, "error")) stop(result)
+      stop("Remote archive schema is absent.", call. = F)
+    }
+    cat("Temporary UKEbox unavailability; waiting before collection.\n")
+    flush.console()
+    wait(delays[i])
+  }
+}
+
+# GitHub metadata is read using the existing actions:read permission.
+# The token is only used for the fixed repository API, never a retailer.
+fp_rm_github_api = \(path) {
+  pattern = paste0("^actions/runs/[0-9]+",
+    "(/attempts/[0-9]+/jobs[?]per_page=100)?$")
+  stopifnot(grepl(pattern, path))
+  out = suppressWarnings(system2("gh", c("api",
+    shQuote(paste0("repos/senyzizou/apm-source-02/", path))),
+    stdout = T, stderr = F))
+  stopifnot(is.null(attr(out, "status")))
+  jsonlite::fromJSON(paste(out, collapse = "\n"), simplifyVector = F)
+}
+
+fp_rm_github_owner_inactive = \(info, get = Sys.getenv,
+  api = fp_rm_github_api) {
+  tryCatch({
+    if (is.null(info) || !identical(get("GITHUB_REPOSITORY"),
+        "senyzizou/apm-source-02") ||
+        !identical(get("GITHUB_REPOSITORY_ID"), "1471658501") ||
+        !identical(get("GITHUB_REF"), "refs/heads/main") ||
+        !get("GITHUB_EVENT_NAME") %in% c("schedule", "workflow_dispatch") ||
+        !get("GITHUB_JOB") %in% c("w36", "resume")) return(F)
+    owner = info$runner_id
+    if (!is.character(owner) || length(owner) != 1L || is.na(owner) ||
+        !grepl("^[0-9]+$", owner)) return(F)
+    time = \(x) {
+      if (!is.character(x) || length(x) != 1L || is.na(x) ||
+          !grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            x)) return(as.POSIXct(NA_character_, tz = "UTC"))
+      as.POSIXct(x, format = "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+    }
+    acquired = time(info$acquired_utc)
+    run = api(paste0("actions/runs/", owner))
+    if (!identical(as.character(run$id), owner) ||
+        !identical(as.character(run$workflow_id), "430218286") ||
+        !identical(as.character(run$repository$id), "1471658501") ||
+        !identical(run$head_branch, "main") || is.na(acquired) ||
+        !isTRUE(time(run$created_at) <= acquired)) return(F)
+    if (!identical(owner, get("GITHUB_RUN_ID"))) {
+      return(identical(run$status, "completed") &&
+        isTRUE(acquired <= time(run$updated_at)))
+    }
+    # The same scheduled run may hand off only to its dependent resume job
+    # after the primary job is terminal and held the lock during its lifetime.
+    attempt = get("GITHUB_RUN_ATTEMPT")
+    if (!identical(get("GITHUB_JOB"), "resume") ||
+        !identical(get("GITHUB_EVENT_NAME"), "schedule") ||
+        !identical(attempt, "1") ||
+        !identical(as.character(run$run_attempt), attempt) ||
+        !identical(run$event, "schedule") ||
+        !identical(run$status, "in_progress")) return(F)
+    jobs = api(paste0("actions/runs/", owner, "/attempts/",
+      attempt, "/jobs?per_page=100"))$jobs
+    primary = Filter(\(j) identical(j$name, "w36"), jobs)
+    length(primary) == 1L && identical(primary[[1]]$status, "completed") &&
+      identical(primary[[1]]$conclusion, "success") &&
+      isTRUE(time(primary[[1]]$started_at) <= acquired) &&
+      isTRUE(acquired <= time(primary[[1]]$completed_at))
+  }, error = \(e) F)
+}
+
+# Concurrency of the canonical workflow excludes a parallel GitHub writer.
+# Unknown, local, live or unreadable owners are never removed automatically.
+# Re-read the exact owner before deletion; confirm absence afterward.
+fp_rm_recover_known_lock = \(transport, inactive) {
+  status = transport("PROPFIND", fp_rm_lock_path)
+  if (identical(status, 404L)) return(invisible(F))
+  if (!identical(status, 207L)) stop("Writer lock state not verified.")
+  info = fp_rm_read_lock_info(transport)
+  if (is.null(info) || !isTRUE(inactive(info)) ||
+      !identical(info, fp_rm_read_lock_info(transport))) {
+    stop("Writer lock ownership or inactivity not established.", call. = F)
+  }
+  tryCatch(transport("DELETE_LOCK", fp_rm_lock_path), error = \(e) NULL)
+  if (!identical(transport("PROPFIND", fp_rm_lock_path), 404L)) {
+    stop(errorCondition("Writer lock release unconfirmed.",
+      class = "fp_remote_error", reason = "lock_release",
+      method = "DELETE_LOCK"))
+  }
+  cat("Verified terminal GitHub writer lock released.\n")
+  invisible(T)
+}
+
+fp_rm_http = \(get = Sys.getenv, perform = NULL, wait = Sys.sleep,
+  delays = c(2, 4, 20, 60), timeout = 120) {
   names = c("FP_UKEBOX_WEBDAV_URL", "FP_UKEBOX_USERNAME",
     "FP_UKEBOX_APP_PASSWORD")
   values = vapply(names, get, "")
@@ -658,26 +770,30 @@ fp_rm_http = \(get = Sys.getenv, perform = NULL, wait = Sys.sleep) {
     req = httr2::request(paste0(base, "/", path))
     req = httr2::req_auth_basic(req, unname(values[2]), unname(values[3]))
     req = httr2::req_method(req, actual)
-    req = httr2::req_timeout(req, 120)
+    req = httr2::req_timeout(req, timeout)
     req = httr2::req_options(req, followlocation = F, maxredirs = 0L,
-      connecttimeout = 30, ssl_verifypeer = T, ssl_verifyhost = 2L)
+      connecttimeout = min(timeout, 30), ssl_verifypeer = T,
+      ssl_verifyhost = 2L)
     req = httr2::req_error(req, is_error = \(resp) F)
     if (method == "PROPFIND") req = httr2::req_headers(req, Depth = "1")
     if (method == "PUT_NEW") {
       req = httr2::req_headers(req, `If-None-Match` = "*")
     }
     if (!is.null(input)) req = httr2::req_body_file(req, input)
-    read = method %in% c("GET", "PROPFIND")
+    # Ordinary directory creation is idempotent; lock creation is not.
+    repeatable = method %in% c("GET", "PROPFIND") ||
+      (identical(method, "MKCOL") &&
+        !grepl("(^|/)writer_lock(/|$)", path))
     temporary = c("curl_error_operation_timedout", "curl_error_recv_error",
       "curl_error_send_error", "curl_error_couldnt_connect")
-    for (attempt in seq_len(if (read) 3L else 1L)) {
+    for (attempt in seq_len(if (repeatable) length(delays) + 1L else 1L)) {
       status = tryCatch(suppressWarnings(perform(req, output)),
         error = identity)
       retryable = if (inherits(status, "error")) {
         inherits(status, temporary) || inherits(status$parent, temporary)
       } else isTRUE(status %in% c(502L, 503L, 504L))
-      if (!read || !retryable || attempt == 3L) break
-      wait(attempt * 2)
+      if (!repeatable || !retryable || attempt > length(delays)) break
+      wait(delays[attempt])
     }
     if (inherits(status, "error") || length(status) != 1L || is.na(status)) {
       timeout = inherits(status, "error") &&
