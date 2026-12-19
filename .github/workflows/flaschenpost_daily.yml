@@ -51,7 +51,8 @@ permissions:
 concurrency:
   group: >-
     ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-    startsWith(github.event.head_commit.message, '[fp-recover-w45-20261218]'))
+    (startsWith(github.event.head_commit.message, '[fp-recover-w45-20261218]') ||
+    startsWith(github.event.head_commit.message, '[fp-recover-missing-20261219]')))
     && 'flaschenpost-daily' ||
     ((github.event_name == 'push' || github.event_name == 'pull_request')
     && format('flaschenpost-ci-{0}', github.run_id) || 'flaschenpost-daily') }}
@@ -133,7 +134,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: ${{ inputs.mode == 'reassess' && '0' || '1' }}
+          fetch-depth: ${{ (inputs.mode == 'reassess' || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[fp-recover-missing-20261219]'))) && '0' || '1' }}
       - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05
         with:
           r-version: '4.6.0'
@@ -157,6 +158,7 @@ jobs:
       - name: Verify release and run synthetic tests
         run: |
           Rscript --vanilla scripts/check_release.R
+          Rscript --vanilla -e 'invisible(parse(file="scripts/recover_missing_20261219.R"))'
           Rscript --vanilla tests/test_ci_synthetic.R
           Rscript --vanilla tests/test_versioned.R
           Rscript --vanilla tests/test_remote_state.R
@@ -230,6 +232,29 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50305241318" --jq '[.status,.conclusion,.head_sha] | @tsv')" = "$(printf 'completed\tsuccess\tf79b789da5ab17972f8d3c0956f68119da82f67e')"
           unset GH_TOKEN
           Rscript --vanilla scripts/recover_w45_20261218.R
+      - name: One-time recovery of remaining regional site
+        if: >-
+          github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+          github.run_attempt == 1 &&
+          startsWith(github.event.head_commit.message, '[fp-recover-missing-20261219]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FP_ONE_MISSING_AUTHORIZED: 'true'
+          FP_LIVE_ENABLED: ${{ vars.FP_LIVE_ENABLED }}
+          FP_VALID_FROM: ${{ vars.FP_VALID_FROM }}
+          FP_VALID_UNTIL: ${{ vars.FP_VALID_UNTIL }}
+          FP_REGIONAL_ENABLED: ${{ vars.FP_REGIONAL_ENABLED }}
+          FP_REGIONAL_SITES: ${{ secrets.FP_REGIONAL_SITES }}
+          FP_UKEBOX_WEBDAV_URL: ${{ secrets.FP_UKEBOX_WEBDAV_URL }}
+          FP_UKEBOX_USERNAME: ${{ secrets.FP_UKEBOX_USERNAME }}
+          FP_UKEBOX_APP_PASSWORD: ${{ secrets.FP_UKEBOX_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "$(TZ=Europe/Berlin date +%F)" = '2026-12-19'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50482709126" --jq '[.status,.conclusion,.run_attempt,.head_sha] | @tsv')" = "$(printf 'completed\tfailure\t2\tec4217c5a4ea302876de2bdc7300bd05dd8ea112')"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/50469957609" --jq '[.status,.conclusion,.head_sha] | @tsv')" = "$(printf 'completed\tfailure\t97590ac23703ad9745cfcb4c22aa35b766279c82')"
+          unset GH_TOKEN
+          Rscript --vanilla scripts/recover_missing_20261219.R
       - name: Probe UKEbox WebDAV
         if: >-
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&

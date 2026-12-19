@@ -58,6 +58,7 @@ scripts/daily_flaschenpost.R
 scripts/descriptive_analysis.R
 scripts/historical_archive.R
 scripts/install_packages.R
+scripts/recover_missing_20261219.R
 scripts/recover_w45_20261218.R
 tests/fixtures/synthetic_w12.csv
 tests/fixtures/synthetic_w25.csv
