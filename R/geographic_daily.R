@@ -253,6 +253,9 @@ fp_geo_run = \(root, fp, mw, cfg, auto, sites, work, transport, only = NULL,
         fp_access_blocked = \(e) {
           fp_geo_put(archive, block, list(date = date, http_status = e$code))
           stop(e)
+        }, fp_browser_connection_failure = \(e) {
+          cat("Local browser connection lost; bounded site retry.\n")
+          structure(list(), class = "fp_geo_retryable_site")
         })
     }
     for (i in selected) {
@@ -263,7 +266,7 @@ fp_geo_run = \(root, fp, mw, cfg, auto, sites, work, transport, only = NULL,
     }
     # Finish all other sites first. One fresh capture per eligible site,
     # subject to both existing attempt caps and the same retailer pacing.
-    if (length(retry)) cat("Retrying unstable list sites:", length(retry), "\n")
+    if (length(retry)) cat("Retrying eligible sites:", length(retry), "\n")
     for (i in retry) {
       verified = collect(i)
       if (!is.null(verified) && !inherits(verified, "fp_geo_retryable_site"))

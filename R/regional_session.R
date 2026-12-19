@@ -91,6 +91,17 @@ fp_rg_local_setup = \(phase, operation) {
   })
 }
 
+# Confirm a local CDP disconnect rather than inferring it from HTTP errors.
+fp_rg_require_connection = \(active) {
+  connected = active()
+  stopifnot(isTRUE(connected) || identical(connected, F))
+  if (!connected) {
+    stop(errorCondition("Local browser connection lost.",
+      class = "fp_browser_connection_failure"))
+  }
+  invisible(T)
+}
+
 # This creates a local CDP session only: no retailer navigation is issued.
 fp_rg_local_browser = \(work) {
   fp_rg_assert_browser()
@@ -105,8 +116,13 @@ fp_rg_local_browser = \(work) {
   browser = NULL
   close = \() {
     on.exit(unlink(profile, recursive = T))
-    if (!is.null(chrome)) chrome$close(wait = 2L)
-    if (!is.null(browser)) tryCatch(browser$close(), error = \(err) NULL)
+    if (!is.null(browser) && isTRUE(browser$is_active())) {
+      tryCatch(browser$close(wait = 2L), error = \(err) NULL)
+    }
+    if (!is.null(chrome) && isTRUE(chrome$is_alive())) {
+      chrome$close(wait = 2L)
+      stopifnot(!chrome$is_alive())
+    }
   }
   ready = F
   on.exit(if (!ready) tryCatch(close(), error = \(err) {
@@ -125,7 +141,7 @@ fp_rg_local_browser = \(work) {
       requestStage = "Request")))
   })
   ready = T
-  list(page = page, close = close)
+  list(page = page, close = close, active = browser$is_active)
 }
 
 fp_rg_browser = \(pace, work) {
@@ -203,17 +219,32 @@ fp_rg_browser = \(pace, work) {
       stop(errorCondition("HTTP access blocked.", code = state$blocked,
         class = "fp_access_blocked"))
     }
+    if (!is.null(state$failure) && state$failure != "browser_dispatch")
+      fp_rg_fail(state$failure)
+    fp_rg_require_connection(local$active)
     if (!is.null(state$failure)) fp_rg_fail(state$failure)
   }
+  # Check the browser directly; do not infer a disconnect from a retailer
+  # error string. Already observed access blocks always take precedence.
+  cdp = \(operation) {
+    check()
+    tryCatch(force(operation), error = \(err) {
+      check()
+      stop(err)
+    })
+  }
   tick = \() {
-    later::run_now(.07)
+    tryCatch(later::run_now(.07), error = \(err) {
+      check()
+      stop(err)
+    })
     check()
     if (is.null(state$active) && length(state$queue)) {
       next_request = state$queue[[1L]]
       state$queue = state$queue[-1L]
       state$active = next_request$network
-      released = pace(page$Fetch$continueRequest(requestId = next_request$fetch,
-        wait_ = F))
+      released = pace(cdp(page$Fetch$continueRequest(
+        requestId = next_request$fetch, wait_ = F)))
       promises::then(released, onRejected = \(err) {
         state$failure = "browser_dispatch"
         invisible(NULL)
@@ -221,8 +252,8 @@ fp_rg_browser = \(pace, work) {
     }
     invisible(NULL)
   }
-  navigation = page$Page$navigate(url = paste0(fp_rg_origin, "/"),
-    wait_ = F, timeout_ = 135)
+  navigation = cdp(page$Page$navigate(url = paste0(fp_rg_origin, "/"),
+    wait_ = F, timeout_ = 135))
   promises::then(navigation, onRejected = \(err) NULL)
   idle = \() is.null(state$active) && !length(state$queue)
   startup_deadline = elapsed() + 135
@@ -252,8 +283,8 @@ fp_rg_browser = \(pace, work) {
     output = new.env(parent = emptyenv())
     output$done = F
     output$answer = NULL
-    fetch = page$Runtime$evaluate(expression = expression, awaitPromise = T,
-      returnByValue = T, wait_ = F, timeout_ = 70)
+    fetch = cdp(page$Runtime$evaluate(expression = expression,
+      awaitPromise = T, returnByValue = T, wait_ = F, timeout_ = 70))
     promises::then(fetch, onFulfilled = \(result) {
       output$answer = result$result$value
       output$done = T
