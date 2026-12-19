@@ -57,6 +57,7 @@ concurrency:
 
 jobs:
   w36:
+    if: github.ref != 'refs/heads/diagnose/ukebox-health-20261219'
     runs-on: ubuntu-24.04
     timeout-minutes: 345
     env: &collection_env
@@ -222,3 +223,45 @@ jobs:
     timeout-minutes: 345
     env: *collection_env
     steps: *collection_steps
+
+  storage_health:
+    if: >-
+      github.repository == 'senyzizou/apm-source-02' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/diagnose/ukebox-health-20261219'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check authenticated HTTPS status only
+        env:
+          FP_UKEBOX_WEBDAV_URL: ${{ secrets.FP_UKEBOX_WEBDAV_URL }}
+          FP_UKEBOX_USERNAME: ${{ secrets.FP_UKEBOX_USERNAME }}
+          FP_UKEBOX_APP_PASSWORD: ${{ secrets.FP_UKEBOX_APP_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import base64, os, re, urllib.request, urllib.error
+          user = os.environ["FP_UKEBOX_USERNAME"]
+          base = os.environ["FP_UKEBOX_WEBDAV_URL"].rstrip("/")
+          if not re.fullmatch(r"[A-Za-z0-9._~-]+", user) or user in (".", ".."):
+              raise SystemExit(1)
+          if base not in ("https://box.uke.de/remote.php/webdav",
+                          "https://box.uke.de/remote.php/dav/files/" + user):
+              raise SystemExit(1)
+          token = base64.b64encode((user + ":" + os.environ["FP_UKEBOX_APP_PASSWORD"]).encode()).decode()
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          req = urllib.request.Request(base + "/APM/flaschenpost/versioned",
+              headers={"Authorization": "Basic " + token, "Depth": "0"},
+              method="PROPFIND")
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(req, timeout=25) as resp:
+                  status = resp.status
+          except urllib.error.HTTPError as error:
+              status = error.code
+          except Exception:
+              status = 0
+          # Never inspect, store or disclose the response body or metadata.
+          print("Authenticated WebDAV HTTP status:", status, flush=True)
+          raise SystemExit(0 if status == 207 else 1)
+          PY
