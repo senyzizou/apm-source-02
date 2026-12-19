@@ -86,7 +86,7 @@ fp_rg_local_setup = \(phase, operation) {
   tryCatch(force(operation), error = \(err) {
     if (inherits(err, c("fp_access_blocked", "fp_address_unconfirmed",
       "fp_remote_error"))) stop(err)
-    stop(errorCondition("Local browser initialization failed.",
+    stop(errorCondition(paste("Local browser initialization failed:", phase),
       phase = phase, class = "fp_browser_start_failure"))
   })
 }
@@ -102,8 +102,23 @@ fp_rg_require_connection = \(active) {
   invisible(T)
 }
 
+# Chromote 0.5.1 defaults to ten seconds for local Chrome readiness.
+# Allow slower runners to start without changing retailer request budgets.
+fp_rg_start_timeout = \(operation) {
+  timeout = getOption("chromote.timeout", 10)
+  stopifnot(is.numeric(timeout), length(timeout) == 1L,
+    is.finite(timeout), timeout > 0)
+  old = options(chromote.timeout = max(45, timeout))
+  on.exit(options(old))
+  force(operation)
+}
+
 # This creates a local CDP session only: no retailer navigation is issued.
 fp_rg_local_browser = \(work) {
+  fp_rg_start_timeout(fp_rg_local_browser_once(work))
+}
+
+fp_rg_local_browser_once = \(work) {
   fp_rg_assert_browser()
   profile = tempfile("guest_", tmpdir = work)
   stopifnot(dir.create(profile, mode = "0700"))

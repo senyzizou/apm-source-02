@@ -184,12 +184,29 @@ jobs:
       - name: Exercise local browser startup without retailer access
         if: github.event_name == 'push' || github.event_name == 'pull_request'
         run: |
-          Rscript --vanilla -e 'source("R/regional_session.R"); local({
-            guest = fp_rg_local_browser(tempdir())
-            on.exit(guest$close())
-            answer = guest$page$Runtime$evaluate(expression = "1+1")
-            stopifnot(answer$result$value == 2)
-          })'
+          # Only a typed local initialization failure is eligible.
+          # Each attempt uses a new R process; no retailer request is made.
+          for attempt in 1 2; do
+            if Rscript --vanilla -e 'source("R/regional_session.R")
+              tryCatch(local({
+                guest = fp_rg_local_browser(tempdir())
+                on.exit(guest$close())
+                answer = guest$page$Runtime$evaluate(expression = "1+1")
+                stopifnot(answer$result$value == 2)
+              }), fp_browser_start_failure = \(err) {
+                cat("Local browser startup:", err$phase, "\n")
+                quit(status = 75L)
+              })'; then
+              exit 0
+            else
+              status=$?
+            fi
+            if [[ "$status" != 75 || "$attempt" != 1 ]]; then
+              exit "$status"
+            fi
+            echo 'Retrying local startup once in a fresh process.'
+            sleep 2
+          done
       - name: One-time same-day recovery of W45
         if: >-
           github.ref == 'refs/heads/main' && github.event_name == 'push' &&

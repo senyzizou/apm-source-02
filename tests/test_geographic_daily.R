@@ -207,6 +207,18 @@ local({
   stopifnot(run()$status == "complete", fake$products == products + 1L,
     identical(saved, fp_rc_get(remote,
       fp_geo_receipt_path("2026-11-27", "test-north"))))
+  local({
+    old = options(chromote.timeout = 10)
+    on.exit(options(old))
+    stopifnot(fp_rg_start_timeout(getOption("chromote.timeout")) == 45,
+      getOption("chromote.timeout") == 10)
+    failure = tryCatch(fp_rg_start_timeout(stop("Synthetic failure.")),
+      error = identity)
+    stopifnot(inherits(failure, "error"),
+      getOption("chromote.timeout") == 10)
+    options(chromote.timeout = 60)
+    stopifnot(fp_rg_start_timeout(getOption("chromote.timeout")) == 60)
+  })
   cat("Local browser start recovery and lock safeguards passed.\n")
 
   # Reject inconsistent lists, preserve the rejected raw evidence, then
