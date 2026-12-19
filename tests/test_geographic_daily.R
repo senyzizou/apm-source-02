@@ -41,7 +41,7 @@ local({
   auto = fp_dy_config(root, get = \(key) "")
   auto$enabled = T
   auto$authorization = list(valid_from = "2026-11-25",
-    valid_until = "2026-11-30")
+    valid_until = "2026-12-02")
   sites = data.frame(site_id = c("test-north", "test-south"),
     warehouse_id = c(36L, 11L), historical_warehouse_id = c(36L, 11L),
     street = c("Synthetische Straße", "Testweg"), house_number = c("1", "2"),
@@ -60,6 +60,7 @@ local({
   fake$change = F
   fake$blocked = F
   fake$start_failure = F
+  fake$disconnects = 0L
   fake$blockers = list()
   fake$now = as.POSIXct("2026-11-25 09:15:00", tz = "UTC")
   browser = \(pace, directory) {
@@ -86,6 +87,10 @@ local({
       }
       stopifnot(cart_id == cart, grepl("/warehouse/42", path, fixed = T))
       fake$products = fake$products + 1L
+      if (fake$disconnects > 0L) {
+        fake$disconnects = fake$disconnects - 1L
+        fp_rg_require_connection(\() F)
+      }
       list(status = 200L, body = "{}")
     }
     list(request = request, close = \() invisible(NULL))
@@ -253,5 +258,24 @@ local({
   stopifnot(run("test-north")$status == "incomplete",
     fake$products == products + 1L)
   cat("Bounded site retry for unstable list evidence passed.\n")
+  # A local disconnect during collection is retryable without changing
+  # warehouse caps, discarding receipts or replaying verified sites.
+  stopifnot(fp_rg_require_connection(\() T),
+    inherits(tryCatch(fp_rg_require_connection(\() F),
+      fp_browser_connection_failure = identity),
+      "fp_browser_connection_failure"))
+  fake$now = fake$now + 86400
+  fake$disconnects = 1L
+  products = fake$products
+  stopifnot(run()$status == "complete", fake$products == products + 3L)
+  stopifnot(run()$status == "complete", fake$products == products + 3L)
+  fake$now = fake$now + 86400
+  fake$disconnects = 2L
+  products = fake$products
+  stopifnot(run("test-north")$status == "incomplete",
+    fake$products == products + 2L)
+  stopifnot(run("test-north")$status == "incomplete",
+    fake$products == products + 2L)
+  cat("Bounded local browser disconnect recovery passed.\n")
   cat("Geographic recovery, overlap, drift and access-block tests passed.\n")
 })
