@@ -41,6 +41,8 @@ on:
   schedule:
     - cron: '15 10 * * *'
       timezone: Europe/Berlin
+    - cron: '35 12 * * *'
+      timezone: Europe/Berlin
 
 permissions:
   contents: read
@@ -56,7 +58,70 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  catchup_admission:
+    if: >-
+      github.event_name == 'schedule' &&
+      github.event.schedule == '35 12 * * *' &&
+      github.ref == 'refs/heads/main' &&
+      github.repository_id == '1471658501'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    outputs:
+      collect: ${{ steps.check.outputs.collect }}
+    steps:
+      - name: Skip catch-up when today's scheduled collection succeeded
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Only public workflow/job status is inspected. No UKEbox access.
+          runs="$RUNNER_TEMP/scheduled-runs.json"
+          collect=true
+          if gh api "repos/$GITHUB_REPOSITORY/actions/workflows/430218286/runs?event=schedule&branch=main&per_page=50" > "$runs"; then
+            candidates=$(python3 - "$runs" "$GITHUB_RUN_ID" <<'PY'
+          import json, sys
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          berlin = ZoneInfo("Europe/Berlin")
+          today = datetime.now(berlin).date()
+          with open(sys.argv[1]) as f:
+              runs = json.load(f)["workflow_runs"]
+          for run in runs:
+              if (str(run["id"]) != sys.argv[2] and
+                  run["event"] == "schedule" and
+                  run["head_branch"] == "main" and
+                  run["status"] == "completed" and
+                  run["conclusion"] == "success" and
+                  datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(berlin).date() == today):
+                  print(int(run["id"]))
+          PY
+            )
+            for id in $candidates; do
+              if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
+                  --jq '[.jobs[] | select((.name == "w36" or .name == "resume") and .conclusion == "success") | .steps[] | select(.name == "Collect or recover regional warehouses" and .conclusion == "success")] | length' \
+                  | grep -Eq '^[1-9][0-9]*$'; then
+                collect=false
+                break
+              fi
+            done
+          fi
+          printf 'collect=%s\n' "$collect" >> "$GITHUB_OUTPUT"
+          if [ "$collect" = false ]; then
+            echo 'Prior successful scheduled collection today; no duplicate collector.'
+          else
+            echo 'No successful scheduled collection proved today; allow standard catch-up.'
+          fi
+
   w36:
+    needs: catchup_admission
+    if: >-
+      !cancelled() &&
+      (needs.catchup_admission.result == 'skipped' ||
+       (needs.catchup_admission.result == 'success' &&
+        needs.catchup_admission.outputs.collect == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 345
     env: &collection_env
